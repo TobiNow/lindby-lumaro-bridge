@@ -28,7 +28,22 @@ uint16_t crcKermit(const uint8_t *d, int n) {
   return crc;
 }
 
-void buildMac(const Remote &r, uint8_t seq, uint8_t group, uint8_t b9, uint8_t b10,
+uint8_t defaultK(uint16_t mhz) {
+  switch (mhz) {
+    case 2404: case 2407: return K_2404;
+    case 2442: case 2445: return K_2442;
+    case 2472: case 2475: return K_2472;
+    default: return (uint8_t)(0x52 + (mhz - 2400));
+  }
+}
+
+uint8_t checksumK(const uint8_t mac[MAC_LEN]) {
+  uint8_t s = 0;
+  for (int i = 0; i < 11; i++) s += mac[i];
+  return (uint8_t)(mac[11] - s);
+}
+
+void buildMac(const Remote &r, uint8_t seq, uint8_t group, uint8_t b9, uint8_t b10, uint8_t k,
               uint8_t mac[MAC_LEN]) {
   static const uint8_t hdr[5] = {0x00, 0x27, 0xAB, 0x0B, 0x29};
   for (int i = 0; i < 5; i++) mac[i] = hdr[i];
@@ -38,7 +53,7 @@ void buildMac(const Remote &r, uint8_t seq, uint8_t group, uint8_t b9, uint8_t b
   mac[8] = group;
   mac[9] = b9;
   mac[10] = b10;
-  uint16_t s = 0x9A;
+  uint16_t s = k;
   for (int i = 0; i < 11; i++) s += mac[i];
   mac[11] = s & 0xFF;
   mac[12] = r.b12;
@@ -47,10 +62,12 @@ void buildMac(const Remote &r, uint8_t seq, uint8_t group, uint8_t b9, uint8_t b
   mac[14] = crc >> 8;
 }
 
-void buildChips(const uint8_t mac[MAC_LEN], uint8_t out[CHIP_BYTES]) {
-  uint8_t sym[SYMBOLS];
+int buildChips(const uint8_t mac[MAC_LEN], uint8_t *out, int pre) {
+  if (pre < 1) pre = 1;
+  if (pre > MAX_PRE_SYMBOLS) pre = MAX_PRE_SYMBOLS;
+  uint8_t sym[symbolsFor(MAX_PRE_SYMBOLS)];
   int ns = 0;
-  for (int i = 0; i < PRE_SYMBOLS; i++) sym[ns++] = 0;
+  for (int i = 0; i < pre; i++) sym[ns++] = 0;
   sym[ns++] = 0x7; sym[ns++] = 0xA;            // SFD A7, low nibble first
   sym[ns++] = 0xF; sym[ns++] = 0x0;            // PHR 0x0F = 15 bytes
   for (int i = 0; i < MAC_LEN; i++) { sym[ns++] = mac[i] & 0x0F; sym[ns++] = mac[i] >> 4; }
@@ -63,6 +80,7 @@ void buildChips(const uint8_t mac[MAC_LEN], uint8_t out[CHIP_BYTES]) {
     out[4 * i + 2] = c >> 8;
     out[4 * i + 3] = c;
   }
+  return 4 * ns;
 }
 
 void rxSync(uint8_t out[RX_SYNC_BYTES]) {

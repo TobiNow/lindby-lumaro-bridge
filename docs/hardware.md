@@ -7,8 +7,13 @@ A nice!nano-compatible clone ("Pro Micro nRF52840", "SuperMini nRF52840"), chip 
 
 - Only USB is needed for the first tests (power + serial console).
 - LED: P0.15 (lights while sending).
-- Later, for the Home Assistant box: UART to the ESP32-S3 (pins still to be chosen, e.g.
-  P0.06 / P0.08), GND, and 3.3 V or 5 V supply. Only these pins need to be soldered.
+- For the Home Assistant box: UART to the ESP32-S3 (nRF52840 TX = 006 / P0.06 → ESP GPIO 18,
+  RX = 008 / P0.08 ← ESP GPIO 17), GND, and ESP 3V3 on RAW. Only these 4 pins need to be soldered.
+- Power pins (seller's pinout): **B+ and RAW = "BATTERY+"** (Li-ion input, ~3.0–4.2 V, with a
+  charger; jumper "BOOST" raises the charge current from 100 to 300 mA). 3.3 V on RAW = a nearly
+  empty cell, within range. **VCC = 3.3 V output**, switched off when P0.13 is low; not an input.
+  **Never connect the Pro Micro's USB while RAW is fed from the ESP32** (the charger would push
+  ~4.2 V into the ESP32's 3.3 V rail). Details: [README.md](../README.md#hardware-and-wiring).
 
 Why the nRF52840: its radio sends raw 1 Mbit GFSK with BLE modulation (h = 0.5), on any
 MHz (including 2407 / 2445 / 2475, which BLE can't use), up to 255 bytes per packet, without

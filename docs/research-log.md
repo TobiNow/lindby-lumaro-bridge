@@ -26,7 +26,7 @@ Last updated: 2026-12-18
 | **Chip rate (decisive test)** | **~1 Mchip/s = HALF the 802.15.4 standard rate** | `capture-261218-173656.log`, button held 5 s per combination, ch 7/45/75: **plain word** `C0EF5CD9C0` (pipe 1 inverse `3F10A3263F`) at **1M: 450–464 packets** on all 3 channels, at **2M: 0 / 0 / 25**. Control "doubled word" `A8AA22A0A2/5455115051`: 2M 200–400, 1M 0. → The nRF24 at **1M receives the signal natively** (99% of 32-chip blocks ≤ 2 errors, 8 symbols per packet). **ESP32-C6 / standard 802.15.4 radios (2 Mchip/s) can neither receive nor transmit it → don't order the C6.** |
 | **SFD confirmed** | **`0xA7` after the preamble** | At 1M, 388× `R0 R0 R0 R0 R0 R0 R0 R1 I6` = symbols `0 … 0 7 A` (802.15.4 mapping) → preamble + SFD 0xA7 as in IEEE 802.15.4, just at half rate. Other packets already show the varying data symbols after it. |
 | **First decoded frames (G1 ON, 1M)** | Symbol nibbles (on-air order, 802.15.4 low nibble first) | Most common 8-symbol windows: `0000007A` (preamble + SFD), `0072BAB0` / `072BAB09`, `000007AF`, and **channel-dependent** windows: ch7 `01810128`, ch45 `01810358`, ch75 `8001810D`/`01810D78`, plus `01C10…` variants. → Parts of the frame **differ per channel** (channel number or counter in the frame?). So fingerprints are only comparable on the same channel. |
-| **EXACT FREQUENCIES (freq_scan.py, 2026-12-18)** | **6 channels: 2404, 2407 · 2442, 2445 · 2472, 2475 MHz** | Log `freq-261218-184538.log`, ON held, 1 MHz steps: frames 2404: 53, 2407: 60, 2442: 8, 2445: 38, 2472: 15, 2475: 42; ±1 MHz neighbours ≈ 0 (2471: 2, 2477: 5, 2443/2446: 1) → centres exact to 1 MHz, receiver very selective. The 3-MHz-lower peaks decode with normal polarity (an image would be inverted) → real transmissions. **2404 / 2442 / 2472 MHz = BLE channels (index 0 / 18 / 33)** → BLE transmit route (ESP32-S3) possible in principle. |
+| **EXACT FREQUENCIES (freq_scan.py, 2026-12-18)** | **6 channels: 2404, 2407 · 2442, 2445 · 2472, 2475 MHz** | Log `freq-261218-184538.log`, ON held, 1 MHz steps: frames 2404: 53, 2407: 60, 2442: 8, 2445: 38, 2472: 15, 2475: 42; ±1 MHz neighbours ≈ 0 (2471: 2, 2477: 5, 2443/2446: 1) → centres exact to 1 MHz, receiver very selective. The 3-MHz-lower peaks decode with normal polarity (an image would be inverted) → real transmissions. *(Review 2026-12-18: plausible but not verified, see the entry "Frequency pairs: real carriers or images?" below.)* **2404 / 2442 / 2472 MHz = BLE channels (index 0 / 18 / 33)** → BLE transmit route (ESP32-S3) possible in principle. |
 | **REMOTE ID (second remote, 2026-12-18)** | **Bytes 5–6 = remote ID; byte 12 also per remote; checksum = sum(b0..b10) + 0x9A** | `walk_frame.py --start 7AF0`, ON held on both remotes, both CRC OK. Remote 1: `00 27 AB 0B 29 2E A5 49 00 C1 01 7E F8 21 9B`. Remote 2: `00 27 AB 0B 29 5F 29 E9 00 C1 01 D3 F4 49 F0`. → bytes 0–4 `00 27 AB 0B 29` identical (header/product), **5–6 ID** (`2E A5` / `5F 29`), counter independent per remote, byte 12 `F8` / `F4`. Checksum byte 11 = (sum of bytes 0–10 + 0x9A) & 0xFF, true for all 7 complete frames of both remotes (the earlier "+0x73" was remote 1's ID folded in). Pairing (hold group button after power-on) presumably stores the ID in the lamp → a clone can use its own ID and be paired as an extra remote. `remote_id.py` now shows which remote sent a frame. |
 | **Symbol-boundary rule (on-air bits, 2026-12-18)** | **The last chip of a symbol is inverted when exactly one of it and the next symbol is in {2,3,4,5,A,B,C,D}** | Measured over 212 symbol pairs in all logs, every pair 100 % deterministic (no exceptions). Probably an artefact of the O-QPSK/MSK → FSK view. With this rule the rebuilt bit stream (`remote_id.onair_hex()`) matches received windows **bit-exactly** (936 windows with 0 errors; remaining errors spread evenly over all chip positions = noise). Consequences: nRF24 anchors (exact 40-bit match) must use it (`anchor()` does); old anchors "0 0", "2 5", "5 A" happened to have no flip, "7 A" has one → first `--start 7AF0` walk failed. **A transmitter must send exactly this stream.** |
 | **BUTTON CODES (complete, 2026-12-18)** | **31 buttons = codes 0x01–0x1F, each exactly once** (byte 9 & 0x3F) | ON 01 · DL 02 · cold 03 · lock 04 · G2 ON 05 · G3 ON 06 · G4 ON 07 · G4 OFF 08 · OFF 09 · M OFF 0A · night 0B · G1 ON 0C · timer 20 min 0D · timer 30 min 0E · timer 60 min 0F · 10% 10 · + 11 · warm 12 · timer 10 min 13 · G2 OFF 14 · G3 OFF 15 · 20% 16 · CW 17 · − 18 · G1 OFF 19 · 50% 1A · WW 1B · ED 1C · 75% 1D · M ON 1E · CDL 1F. **Timer buttons are durations (row 1–4 = 10/20/30/60 min, from the user), not group buttons.** |
@@ -320,6 +320,7 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
   decoded by the nRF24 tuned to 2408 (strong) and 2401 (weak); at −24 dBm only at 2404. The remote's
   even peaks (2404/2442/2472) do NOT match this ghost pattern (a real 2407 signal would also show at
   2411 – measured 0) → the remote really transmits on the even frequencies too.
+  *(Review 2026-12-18: plausible but not verified, see "Frequency pairs: real carriers or images?" below.)*
   Open suspects: (1) counter – the lamp may have seen higher remote-1 values than our logs (presses
   outside logging); (2) the lamp may only listen on the odd frequencies; (3) frame density (we: ~1 frame
   per 40 ms on the target channel, remote: much denser, all 6 channels).
@@ -381,3 +382,131 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
     remote), counter automatically one above the highest seen. Tested against a simulated nRF52840.
   - Counter search in the logs now also reads the txpattern results: **remote 1 is at least at 0xD2**
     (the old console only found 0x7C).
+- **2026-12-18:** **ESPHome side written** (`firmware/esphome`, ESPHome 2026.12.1 via `uv tool install
+  esphome`, compiles: RAM 30 %, flash 11 %; not flashed, the ESP32-S3 keeps the nRF24 scanner for now).
+  Entities: Group 1–4 switches (assumed state, ON/OFF always re-sendable), target-group select +
+  23 buttons for the other codes, "Last remote press", diagnostics (signal, counter, transmitter
+  connected). **State sync:** from `ok sent` confirmations and from `rx` lines of the original remote
+  (same ID; group buttons, and ON/OFF with the selected group; held stages ignored); stored across
+  restarts. **Manual correction:** "Group N state (no radio)" config switches and the API action
+  `lumaro_set_group_state`. Counter kept on the ESP32 (restored, starts at 0xD2, follows the remote).
+  nRF52840 firmware now also takes commands on a UART (TX P0.06, RX P0.08; USB write does not block
+  without a host). PC test of the line parser against the firmware's exact print format: OK.
+  Open hardware point: 5 V for the nRF52840 (bridge the ESP board's IN-OUT jumper or separate USB).
+- **2026-12-18:** **Lamp behaviour (user, original remote):** 15 brightness steps (presets 10/20/50/75 %,
+  "+" goes on above 75 %); 20 colour steps; WW = warmest, CW = colder (~75 % warm), DL = bluer,
+  CDL = coldest; brightness and colour independent; holding +/−/warmer/colder fades; after power-on
+  100 % warmest; ED = easy dim (low level, not useful); lock = locks the remote; M ON/OFF = memory
+  (did not survive a full power cut).
+  **ESPHome now has one light per group with brightness + colour-temperature sliders.** The ESP32 keeps
+  an estimate per group (`lumaro.h`: on/off, brightness step 0–15, colour step 0–20) that follows every
+  confirmed transmission and every press of the original remote (once per counter value, holds ≈ 3 steps),
+  and a planner that presses one button at a time towards the sliders (presets / WW / CDL as jump points
+  when cheaper or on a tie, otherwise steps; on/off first). PC simulation: 580,608 start/target cases all
+  reach the target, avg 3.7 taps, max 17. Correction: "Group N resync" (forces jump points),
+  "Group N state (no radio)". Lock removed from the buttons, Easy dim hidden. Estimate saved in flash via
+  ESPHome preferences (ESPHome declares globals before includes, so the model state lives in lumaro.h).
+  Compiles (RAM 31 %, flash 11 %).
+- **2026-12-18:** ESPHome flashed onto the ESP32-S3 for an interface test (replaces the nRF24 scanner
+  until further notice; back with `pio run -e esp32s3 -t upload` in `tools/nrf24-scanner`). Boot OK:
+  Wi-Fi connected on the first attempt, API (encrypted) waiting for Home Assistant, all four lights
+  set up. New test aids without the nRF52840: "Simulate transmitter" (the ESP32 confirms its own
+  commands) and "Simulated nRF52840 line" (inject e.g. an `rx ...` line of the original remote).
+- **2026-12-18:** Pro Micro nRF52840 power pins (seller's pinout picture): B+ and RAW are both
+  "BATTERY+" (Li-ion input with charger, BOOST jumper 100 → 300 mA charge current); VCC is a 3.3 V
+  output switched by P0.13. → Feed **ESP32 3V3 → RAW** (3.3 V = nearly empty cell); no need to bridge the
+  ESP board's IN-OUT jumper. Rule: never plug the Pro Micro's USB in while RAW is fed from the ESP32
+  (charger would push ~4.2 V into the ESP's 3.3 V rail). README diagram changed from 5V to 3V3.
+- **2026-12-18 (review pass):** Answered a second reviewer's 7 points with evidence (scripts kept outside the repo).
+  - **Byte 11 depends on the frequency band (NEW, important).** The same frame (remote 1, seq 60, C1 01, freq log)
+    has b11 = 51 on 2404/2407, 77 on 2442/2445, 95 on 2472/2475. → b11 = (sum(b0..b10) + K) & 0xFF with
+    K = 0x56 / 0x7C / 0x9A; the offsets 0x44 and 0x1E equal 2472−2404 and 2472−2442 MHz (K = 0x52 + lower MHz − 2400).
+    All earlier walks were on 2475, so the old "+0x9A" was right only for that band. Checks: 7 complete walked frames
+    (2475, b11 + CRC ok); 20 of 23 frames stitched from ID windows (b7–b9) + group windows (b9–b12) match the band
+    rule, the 3 others are 2 off-band receptions at 2471/2477 whose b11 marks them as the 2404 / 2442 band signal, and
+    1 single-window noise decode; txpattern: A frames (b10 = code) and B frames (b10 = 00) give the same counter in
+    53/53 taps. The reviewer's "(b7+b8+b9+b10+0x73)" is the remote-1 form of the 2475 rule (fails on remote 2).
+  - **Correction of the txpattern entry:** the "missed ~40 / ~30 taps" (0x53→0x7B, 0x98→0xB8) were the wrong band
+    constant in `tx_pattern.py seq_of()`. With the band rule the counter runs 84…8D (2404), 8E…97 (2407), 99…AC
+    (2442), AD…B6 (2445), B8, C0…C8 (2472), C9…D2 (2475): only 1 tap lost at each band change (+ a few on 2442/2472).
+  - Consequence: the earlier ESP32 BLE frames on 2404 had the 2475 checksum → wrong b11 for that band (a possible
+    extra reason why the lamp ignored them). The transmitter must build one frame per band.
+  - Chip rate re-confirmed: 17,950 of 25,256 remote windows received at 1 Mbit match the 32-chip code bit-exact over
+    224 chips; round period fit 8.160 ms over 2019 frames = 1.360 ms per slot vs 1.344 ms frame at 1 Mchip/s.
+    The FSK word C0EF5CD9 is exactly the MSK form of the standard 802.15.4 symbol-0 chip sequence.
+  - nRF52840 RADIO MODE values (nrf52840_bitfields.h): Nrf_1Mbit, Nrf_2Mbit, Ble_1Mbit, Ble_2Mbit, Ble_LR125Kbit,
+    Ble_LR500Kbit, Ieee802154_250Kbit; no chip-rate field anywhere (SFD register only sets the SFD byte). → The native
+    802.15.4 mode is 2 Mchip/s and cannot talk to this remote; my earlier suggestion to use it was wrong. BLE 1M stays.
+- **2026-12-18 (implementation after the review, nothing flashed):**
+  - **nRF52840 firmware:** one frame per band (byte 11 with the band K), one chip buffer per distinct
+    K (3 for the default list), PACKETPTR and address set per frame. Runtime-configurable frequency
+    list *and* frequency→K mapping (`freqs 2404:56,2407 ...`, `freqs default`), transmit subset
+    (`only 2404`, `only all`), preamble length (`pre 1-24`), receive survey (`survey [s] [M|A-B ..]`:
+    per frequency valid frames, sync matches, RSSI min/avg/max and the K values heard), `rx` lines now
+    end with `k <K> mhz <MHz>`. Every burst is timed with the CPU cycle counter: ramp (TXEN→READY),
+    frame (TXEN→DISABLED) and slot (start→start) min/avg/max in µs, printed in "ok sent". Fast
+    ramp-up was already on. New hardware-free module `src/txplan.*` (list, mapping, plan, parsing).
+    Build: RAM 6.5 %, flash 8.4 %, 0 warnings in our sources.
+  - **Self-test sketch** `firmware/nrf52840-selftest` (first flash on a new board): LED 1 Hz, USB echo,
+    Serial1 loopback on P0.06→P0.08, SoftDevice info block read directly (magic, ID, version) before
+    calling `sd_softdevice_is_enabled`, chip ID, reset reason, TIMER4 interrupt rate (TIMER2 is avoided:
+    the bootloader passes its version in TIMER2->CC[0]). Build OK, vector table at 0x26000,
+    `TIMER4_IRQHandler` linked as our own (not the weak default).
+  - **Python reference** `tools/lumaro_frame.py`: `build_mac(..., k)`, `band_k(mhz)`, `checksum_k()`,
+    `chip_bytes(mac, pre)`. **Test data** `tools/testdata/captured_frames.json` (from the logs by
+    `tools/capture_frames.py extract`, which has its own window decoder): 7 complete frames, 24
+    stitched frames, 63 tx_pattern taps. `tools/check_frame.py` results: C++ vs Python 144 frames
+    (K 56/7C/9A/00/FF, preamble 1/8/16/24) identical; C++ self tests (rx 2000/2000 incl. K read back,
+    captured 51/77/95, defaultK, preamble lengths, txplan); complete 7/7 bit-exact; stitched 20/24
+    match their channel's K, 4 cross-band receptions, 0 with a K of no band; A/B counter agreement
+    54/54 taps; negative test (one constant for all bands) rejected; ESPHome header test OK.
+    Note: classifying by K showed the 2 earlier "single-window noise" frames on 2475 both carry
+    K 7C → the nRF24 tuned to 2475 occasionally hears the 2442/2445 band (like 2477, and 2471 hearing
+    2404/2407). The nRF24 has spurious responses tens of MHz away.
+  - **Tools:** `tx_pattern.py` decodes the counter with the band K and marks new results
+    `"seq_rule": "band-K"`; `seq_corrected()` fixes older JSON files. `bridge_console.py` seeds the
+    counter with the corrected values (still D2 from the logs). `remote_id.py` comment updated.
+    `nrf24-scanner/lamp_frame.py` and `src/lamp_tx.cpp` (old ESP32 BLE transmitter) still use the
+    single constant 0x9A; they are legacy and not used any more.
+  - **ESPHome:** `last_seq` has its own flash slot (`seq_pref`), written and flushed
+    (`global_preferences->sync()`) right after the counter is chosen, before the frame goes out;
+    counters heard from the remote are saved with the next flash batch. After a reboot the counter
+    starts at saved + `seq_boot_offset` (substitution, **default 2**). The final offset is decided
+    after the lamp counter tests (c → b → a): if the lamp ignores old counters, a bigger jump costs
+    nothing; if it enforces a window, the offset must stay inside it. Compiles (RAM 30.6 %, flash
+    10.9 %). Flash wear: one NVS write per tap, wear-levelled; fine for normal use.
+- **2026-12-18: Frequency pairs: real carriers or images? (status: plausible that all 6 are real, NOT
+  verified).** How the earlier "real transmissions" conclusion was reached, and its limits:
+  1. Polarity (freq_scan): the lower members of the pairs decode with normal chip polarity; a mirror
+     image of an FSK signal would have inverted chips. *Limit:* it is not proven that the nRF24's
+     image is mirrored (inverted); a spur from a non-mirrored mixing product keeps the polarity.
+  2. Image test (`imgtest-*.log`, our own ESP32 BLE signal on 2404, nRF24 swept 2400–2412): frames on
+     2404 (25), 2408 (13), 2401 (3), **0 on 2407**; at −24 dBm only on 2404. So one real carrier at
+     2404 does not produce 2407 in the nRF24. And a real 2407 would show weakly at 2404 (like 2401 vs
+     2404: 3 vs 25), but the remote's 2404 is as strong as 2407 (199 vs 197 windows in freq_scan).
+     *Limits:* one carrier frequency (2404) and one power level/distance tested; the 2442 band was
+     only partly swept (2438–2443, 2446); the ghost pattern depends on signal level; and the K
+     cross-band receptions show the nRF24 has other spurious responses.
+  3. Byte 11: both members of a pair carry the same K. Fits both readings (two real carriers with the
+     same frame, or one carrier plus its image).
+  4. Timing: 6 slots of 1.36 ms per 8.16 ms. "3 × (A + B)" and "3 × 2 frames" are ruled out (see
+     protocol.md, Timing); "3 real + 3 images" (3 slots used, 3 idle) is not.
+  **Plan:** (a) board B `survey` (nRF52840, different receiver design): a real carrier shows its
+  highest RSSI at its own centre, an image appears weaker and/or only at certain levels; repeat at
+  two distances. (b) Lamp tests with `only 2404`, `only 2407` etc. decide which frequencies are
+  needed. Until then the firmware keeps the list and the mapping configurable.
+- **2026-12-18: Backlog – byte 11 coverage gaps.** Not yet seen in any capture: groups 3 and 4,
+  counter rollover FF→00, remote 2 on the 2404 and 2442 bands (remote 2 only on 2475, one frame).
+  **Capture session once board B receives** (nRF52840 self-test passed, radio firmware on board B,
+  `bridge_console.py --no-nrf24` or a serial monitor; every `rx` line carries counter, group, code,
+  K and MHz and is only printed if the CRC is right):
+  1. `rxfreq 2404`: remote 1: G3 ON, ON, +, G3 OFF; G4 ON, ON, −, G4 OFF (one tap each, 2 s apart).
+     Repeat with `rxfreq 2442` and `rxfreq 2472`. Check: K = 56 / 7C / 9A, groups 3 and 4 in byte 8.
+  2. Rollover: remote 1 was at D2 at the last capture; tap any harmless button (e.g. "+", lamp at
+     maximum) until the counter passes FF → 00 (about 45 taps, fewer if it moved on since), with
+     `rxfreq 2404`. Check that every frame still decodes (CRC) and K stays 56 across the wrap.
+  3. Remote 2 (it belongs to another lamp and must never be paired to this one; pressing its buttons
+     only matters if that lamp is in range): `rxfreq 2404`, then `rxfreq 2442`: 3 taps each.
+     Check K = 56 / 7C with ID 5F29 and byte 12 F4.
+  4. `survey 60` while holding a button repeatedly at ~30 cm, then at ~3 m (frequency-pair question).
+  Save the console logs; `capture_frames.py` can be extended to read the `rx` lines into the test data.

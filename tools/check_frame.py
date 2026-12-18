@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Builds the firmware's frame code for the PC and compares it with lumaro_frame.py.
-Also checks one MAC against a frame that the ESP32 transmitter sent and the nRF24 decoded, and
-runs the receive-path self test (sync position, decoding with chip errors, CRC rejection).
+"""All PC tests:
+  1. builds the firmware's frame code (and txplan) for the PC and compares every frame it prints
+     with lumaro_frame.py (all three band constants K, several preamble lengths); the C++ self
+     tests (receive path, K, captured 51/77/95 frame, frequency list / subset / survey parsing)
+     run in the same program
+  2. the ESPHome header test (firmware/esphome/test/lumaro_h_test.cpp)
+  3. captured remote frames (tools/testdata/captured_frames.json, see capture_frames.py), plus a
+     negative test: the same check with one constant for all bands must fail
   python3 tools/check_frame.py
 """
 import os
@@ -9,42 +14,76 @@ import subprocess
 import sys
 import tempfile
 
+import capture_frames
 import lumaro_frame as ref
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.join(HERE, "..", "firmware", "nrf52840-transmitter")
-REMOTES = [("2EA5", 0xF8), ("5F29", 0xF4), ("1234", 0xF8)]
-CASES = [(0x7A, 2, 0x14, 0x14), (0x7A, 2, 0x14, 0x00), (0x00, 0, 0x01, 0x01),
-         (0xFF, 4, 0xC5, 0x05), (0x41, 1, 0x09, 0x00)]
-KNOWN = ("2EA5", 0xF8, (0x7A, 2, 0x14, 0x14), "0027AB0B292EA57A02141417F84EDE")
+# a frame our earlier ESP32 transmitter sent and the nRF24 decoded (built with the old single
+# constant 0x9A, i.e. the 2472/2475 band K)
+KNOWN = ("2EA5", 0xF8, (0x7A, 2, 0x14, 0x14), 0x9A, "0027AB0B292EA57A02141417F84EDE")
+
+
+def cpp_frames():
+    with tempfile.TemporaryDirectory() as d:
+        exe = os.path.join(d, "host_test")
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-o", exe,
+                        os.path.join(FW, "test", "host_test.cpp"),
+                        os.path.join(FW, "src", "lumaro_frame.cpp"),
+                        os.path.join(FW, "src", "txplan.cpp")], check=True)
+        res = subprocess.run([exe], capture_output=True, text=True)
+        esp = os.path.join(d, "lumaro_h_test")
+        subprocess.run(["g++", "-std=c++17", "-Wall", "-o", esp,
+                        os.path.join(HERE, "..", "firmware", "esphome", "test", "lumaro_h_test.cpp")], check=True)
+        res_esp = subprocess.run([esp], capture_output=True, text=True)
+    return res, res_esp
 
 
 def main():
-    with tempfile.TemporaryDirectory() as d:
-        exe = os.path.join(d, "host_test")
-        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-o", exe,
-                        os.path.join(FW, "test", "host_test.cpp"),
-                        os.path.join(FW, "src", "lumaro_frame.cpp")], check=True)
-        res = subprocess.run([exe], capture_output=True, text=True)
-    print(res.stderr.strip())                      # receive-path self test
-    lines = res.stdout.split()
-    lines = list(zip(lines[0::2], lines[1::2]))
+    res, res_esp = cpp_frames()
+    print("== ESPHome header (lumaro.h)")
+    print(res_esp.stdout.strip())
+    print("== nRF52840 firmware code (C++ self tests)")
+    print(res.stderr.strip())
+
+    print("== C++ frames vs. Python reference")
     bad = 0
-    i = 0
-    for idh, b12 in REMOTES:
-        for c in CASES:
-            mac = ref.build_mac(bytes.fromhex(idh), b12, *c)
-            want = (mac.hex().upper(), ref.chip_bytes(mac).hex().upper())
-            if lines[i] != want:
-                bad += 1
-                print(f"MISMATCH {idh} {c}:\n  C++ {lines[i]}\n  ref {want}")
-            i += 1
-    idh, b12, c, mac_known = KNOWN
-    if ref.build_mac(bytes.fromhex(idh), b12, *c).hex().upper() != mac_known:
+    lines = [l.split() for l in res.stdout.splitlines() if l.strip()]
+    bands = set()
+    for f in lines:
+        idh, b12, seq, grp, b9, b10, k, pre, mac_cpp, chips_cpp = f
+        mac = ref.build_mac(bytes.fromhex(idh), int(b12, 16), int(seq, 16), int(grp), int(b9, 16),
+                            int(b10, 16), int(k, 16))
+        want = (mac.hex().upper(), ref.chip_bytes(mac, int(pre)).hex().upper())
+        bands.add(k)
+        if (mac_cpp, chips_cpp) != want:
+            bad += 1
+            print(f"MISMATCH {f[:8]}:\n  C++ {mac_cpp} {chips_cpp}\n  ref {want}")
+    idh, b12, c, k, mac_known = KNOWN
+    if ref.build_mac(bytes.fromhex(idh), b12, *c, k).hex().upper() != mac_known:
         bad += 1
         print("MISMATCH with the known on-air frame")
-    print(f"{i} frames compared, known frame checked: {'FAIL' if bad else 'all OK'}")
-    return 1 if bad or res.returncode else 0
+    for mhz, b11 in ((2404, 0x51), (2445, 0x77), (2475, 0x95)):
+        if ref.build_mac(bytes.fromhex("2EA5"), 0xF8, 0x60, 0, 0xC1, 0x01, ref.band_k(mhz))[11] != b11:
+            bad += 1
+            print(f"MISMATCH Python reference: captured frame {mhz} MHz byte 11 != {b11:02X}")
+    print(f"{len(lines)} frames compared (K values {', '.join(sorted(bands))}; preamble 1/8/16/24), "
+          f"known frame + captured 51/77/95 in Python: {'FAIL' if bad else 'all OK'}")
+
+    print("== captured remote frames (tools/testdata/captured_frames.json)")
+    cap_ok, _ = capture_frames.check()
+    # negative test: with the old single constant for every band, the check has to fail
+    orig = ref.band_k
+    ref.band_k = lambda mhz: 0x9A
+    try:
+        neg_ok, _ = capture_frames.check(verbose=False)
+    finally:
+        ref.band_k = orig
+    print(f"negative test (one constant 0x9A for all bands must be rejected): {'OK, rejected' if not neg_ok else 'FAIL, accepted'}")
+
+    failed = bad or res.returncode or res_esp.returncode or not cap_ok or neg_ok
+    print("\nRESULT:", "FAIL" if failed else "all tests passed")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

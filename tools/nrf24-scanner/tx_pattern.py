@@ -8,7 +8,9 @@ frames. This becomes the transmit pattern of the nRF52840 firmware.
 
 Listening anchor = the group byte (byte 8 = 0G), so the window shows bytes 9-12:
 code, byte 10 (A/B), checksum, low nibble of byte 12 (8 = remote 1). The counter (byte 7) is
-recovered from the checksum.
+recovered from the checksum with the band constant K of the frequency (2404/2407 0x56,
+2442/2445 0x7C, 2472/2475 0x9A; see docs/protocol.md). Results written before 2026-12-18 used
+0x9A on every frequency; their JSON has no "seq_rule" field (see seq_corrected()).
 
 Usage:
   PY=~/.local/share/uv/tools/platformio/bin/python
@@ -28,6 +30,9 @@ import threading
 import time
 
 import remote_id as r
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import lumaro_frame  # noqa: E402  (tools/lumaro_frame.py: band_k)
 
 PKT_MS_RE = re.compile(r"P +(\d+) ch(\d+) \S+ (\w+) ([0-9A-F]{64})")
 CHANNELS = [4, 7, 42, 45, 72, 75]                 # nRF24 channel = MHz - 2400
@@ -69,8 +74,19 @@ def parse_window(addr, payload):
     return dict(b9=b9, b10=b10, b11=b11)
 
 
-def seq_of(f, group):
-    return (f["b11"] - 0x9A - REMOTE1_SUM - group - f["b9"] - f["b10"]) & 0xFF
+SEQ_RULE = "band-K"                               # marks JSON results decoded with the band rule
+
+
+def seq_of(f, group, mhz):
+    """counter (byte 7) from the checksum: b11 = sum(b0..b10) + K(band)"""
+    return (f["b11"] - lumaro_frame.band_k(mhz) - REMOTE1_SUM - group - f["b9"] - f["b10"]) & 0xFF
+
+
+def seq_corrected(results, mhz, seq):
+    """counter of a tap from a results JSON; old files (no seq_rule) were decoded with 0x9A"""
+    if results.get("seq_rule") == SEQ_RULE:
+        return seq
+    return (seq + 0x9A - lumaro_frame.band_k(int(mhz))) & 0xFF
 
 
 def describe_tap(t):
@@ -104,7 +120,7 @@ def listen_channel(sc, ch, anchor, group, taps_wanted, idle_s):
         if not f:
             continue
         last_frame = time.time()
-        seq = seq_of(f, group)
+        seq = seq_of(f, group, 2400 + ch)
         typ = "A" if f["b10"] else "B"
         if cur and (seq != cur["seq"] or ms - cur["frames"][-1][0] > TAP_GAP_MS):
             taps.append(cur); print(f"    tap {len(taps):2d}: {describe_tap(cur)}"); cur = None
@@ -153,7 +169,7 @@ def main():
 
     anchor = r.anchor(str(args.group), "0")           # byte 8 = 0G -> nibbles G, 0
     base = os.path.join(r.HERE, "logs", datetime.datetime.now().strftime("txpattern-%y%m%d-%H%M%S"))
-    results = dict(group=args.group, button=args.button, anchor=anchor, channels={})
+    results = dict(group=args.group, button=args.button, anchor=anchor, seq_rule=SEQ_RULE, channels={})
     with open(base + ".log", "w", buffering=1) as log:
         sc = TimedScanner(args.port, log)
         try:

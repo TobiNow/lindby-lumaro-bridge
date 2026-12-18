@@ -8,7 +8,7 @@ Frame (IEEE 802.15.4-like, ~1 Mchip/s, see documentation.md), MAC bytes:
   8    group the remote has currently selected (set by the last G ON/OFF tap, 00 = none yet)
   9    flags | code   (0xC0 set while the button is held)
   10   code (or 00)
-  11   (sum of bytes 0-10 + 0x9A) & 0xFF   (= b7+b8+b9+b10 + 0x73 for remote 1)
+  11   (sum of bytes 0-10 + K) & 0xFF, K per band: 0x56 (2404/2407), 0x7C (2442/2445), 0x9A (2472/2475)
   12   F8 (remote 1) / F4 (remote 2): per remote
   13-14 CRC-16 (802.15.4 / KERMIT)
 The scanner anchors inside each remote's ID (pipe 0: remote 1, pipe 1: remote 2), so every window

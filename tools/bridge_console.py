@@ -33,6 +33,7 @@ import serial
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "nrf24-scanner"))
 import remote_id as r            # noqa: E402
+import tx_pattern                # noqa: E402  (seq_corrected: band rule for txpattern results)
 
 SEND_RE = re.compile(r"^(on|off|gon|goff|send)\b")
 RX_RE = re.compile(r"^rx id (\w{4}) seq (\w\w) group (\d) code (\w\w) b10 (\w\w) b12 (\w\w) rssi (-?\d+)")
@@ -42,7 +43,8 @@ REMOTE_IDS = {v: k for k, v in r.REMOTES.items()}      # "2EA5" -> "remote 1"
 
 def latest_logged_seq():
     """Last counter of remote 1 found in the logs (newest file wins): ID-anchor windows of the
-    nRF24, 'rx' lines of the nRF52840, and the txpattern results (group-anchor windows)."""
+    nRF24, 'rx' lines of the nRF52840, and the txpattern results (group-anchor windows; their
+    counters come from byte 11, so the band rule is applied, also to files from before it)."""
     import json
     files = glob.glob(os.path.join(r.HERE, "logs", "*.log")) + \
         glob.glob(os.path.join(r.HERE, "logs", "txpattern-*.json"))
@@ -52,9 +54,10 @@ def latest_logged_seq():
         if f.endswith(".json"):
             try:
                 d = json.load(open(f))
-                for ch in d.get("channels", {}).values():
+                for mhz, ch in d.get("channels", {}).items():
                     for t in ch.get("taps", []):
-                        found = t["seq"] if found is None or 0 < (t["seq"] - found) & 0xFF < 128 else found
+                        s = tx_pattern.seq_corrected(d, mhz, t["seq"])
+                        found = s if found is None or 0 < (s - found) & 0xFF < 128 else found
             except (ValueError, KeyError):
                 pass
         else:
