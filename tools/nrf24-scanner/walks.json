@@ -1,0 +1,68 @@
+[
+ {
+  "label": "G1 ON",
+  "frame": "7AF00072BAB092E25AF710CCC0BC8F96F7",
+  "complete": true,
+  "time": "2026-12-18T18:00:06"
+ },
+ {
+  "label": "ON (G1)",
+  "frame": "7AF00072BAB092E25A28001C107B8F",
+  "complete": false,
+  "time": "2026-12-18T18:00:43"
+ },
+ {
+  "label": "+ (G1)",
+  "frame": "7AF00072BAB092E25A58001D11AD8FD032",
+  "complete": true,
+  "time": "2026-12-18T18:01:03"
+ },
+ {
+  "label": "G1 OFF",
+  "frame": "7AF00072BAB092E25A88109D91EE8FE4FE",
+  "complete": true,
+  "time": "2026-12-18T18:01:26"
+ },
+ {
+  "label": "G2 ON",
+  "frame": "7AF00072BAB092E25AB8205C",
+  "complete": false,
+  "time": "2026-12-18T18:01:42"
+ },
+ {
+  "label": "ON (G2)",
+  "frame": "7AF00072BAB092E25AE8001C103C8F59A0",
+  "complete": true,
+  "time": "2026-12-18T18:01:59"
+ },
+ {
+  "label": "+ (G2)",
+  "frame": "7AF00072BAB092E25A19001D116E8F31E6",
+  "complete": true,
+  "time": "2026-12-18T18:02:17"
+ },
+ {
+  "label": "ON remote 1",
+  "frame": "7AF0",
+  "complete": false,
+  "time": "2026-12-18T18:22:24"
+ },
+ {
+  "label": "ON remote 2",
+  "frame": "7AF0",
+  "complete": false,
+  "time": "2026-12-18T18:22:31"
+ },
+ {
+  "label": "ON remote 1",
+  "frame": "7AF00072BAB092E25A94001C10E78F12B9",
+  "complete": true,
+  "time": "2026-12-18T18:26:16"
+ },
+ {
+  "label": "ON remote 2",
+  "frame": "7AF00072BAB092F5929E001C103D4F940F",
+  "complete": true,
+  "time": "2026-12-18T18:26:37"
+ }
+]

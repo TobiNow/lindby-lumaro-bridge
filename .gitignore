@@ -1,0 +1,5 @@
+.pio/
+__pycache__/
+*.pyc
+.vscode/
+tools/nrf24-scanner/logs/
