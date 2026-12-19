@@ -75,3 +75,20 @@ found through `/dev/serial/by-id`, without libudev.
 | `src/job.rs` | background jobs with a live log |
 | `assets/wiring.txt` | the wiring diagram (same as in the main README) |
 | `assets/transmitter.uf2` | built nRF52840 transmitter firmware, used when there is no PlatformIO build |
+
+## License
+
+The wizard's own code is MIT, like the rest of the project ([LICENSE](../../LICENSE)).
+
+A built `lumaro-setup` binary is **not only MIT code**: it embeds `assets/transmitter.uf2`, the
+nRF52840 firmware, which links the Adafruit nRF52 core (LGPL-2.1-or-later) and other libraries
+under MIT, BSD-3-Clause and Nordic licenses, and it statically links 278 Rust crates (MIT, Apache-2.0,
+BSD, ISC, Zlib, Unicode-3.0, MPL-2.0 for `serialport`, and OFL-1.1 plus the Ubuntu Font
+Licence for egui's built-in fonts). If you hand a built binary to
+anyone, ship it together with:
+
+- [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) and the license texts in [LICENSES/](../../LICENSES),
+- [THIRD_PARTY_CRATES.md](THIRD_PARTY_CRATES.md) (the crate list with licenses),
+- the source of Adafruit_nRF52_Arduino 1.7.0, or a written offer for it (see the notices).
+
+Building it yourself from this repository needs none of this.

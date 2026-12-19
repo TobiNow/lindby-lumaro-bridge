@@ -24,6 +24,8 @@
 #include "host/ble_gap.h"
 #include "host/ble_hs_hci.h"
 
+static const uint8_t TX_POWER_MAX = 9;   // esp_power_level_t index: -24 + 3 * 9 = +3 dBm
+
 // keep the BLE memory (Arduino releases it at boot unless a BLE library claims it)
 extern "C" bool bleInUse(void) { return true; }
 
@@ -149,6 +151,8 @@ static bool applyConfig() {
     else { memcpy(lastMap, map, 5); lastMapMs = millis(); }
   }
 
+  // never above +3 dBm (index 9): stays below 10 mW EIRP (BNetzA Vfg. 91/2025, band 57a), also with antenna gain
+  if (tx.power > TX_POWER_MAX) tx.power = TX_POWER_MAX;
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, (esp_power_level_t)tx.power);
   esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, (esp_power_level_t)tx.power);
 

@@ -140,6 +140,14 @@ static void txplanTests() {
   formatChan(m[0], buf, sizeof buf);
   CHECK(!strcmp(buf, "2404:7C"), "format %s", buf);
 
+  // transmit range 2402-2480 MHz (the ~1 MHz wide signal stays inside 2400.0-2483.5 MHz)
+  Chan t;
+  CHECK(!parseChan("2401", t) && !parseChan("2481", t), "TX: 2401 and 2481 MHz rejected");
+  CHECK(parseChan("2402", t) && t.mhz == 2402 && parseChan("2480", t) && t.mhz == 2480,
+        "TX: 2402 and 2480 MHz accepted");
+  CHECK(!parseChan("2400", t) && !parseChan("2483", t), "TX: band edges 2400 and 2483 MHz rejected");
+  CHECK(!txFreqOk(2401) && !txFreqOk(2481) && txFreqOk(2402) && txFreqOk(2480), "TX: txFreqOk");
+
   // survey specs
   uint16_t f[84];
   int k = addFreqSpec("2401-2411", f, 0, 84);

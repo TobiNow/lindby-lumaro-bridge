@@ -40,7 +40,7 @@ import time
 import serial
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_PORT = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00"
+DEFAULT_PORT = "/dev/ttyACM0"   # or the stable name: ls /dev/serial/by-id/ (pass it with --port)
 ADDR0, ADDR1 = "C0EF5CD9C0", "3F10A3263F"      # "0 0" anchors (used by other scripts)
 STATUS_RE = re.compile(r"# mode (\w+)\s+ch (\d+) .*rate (\w+)\s+addr (\w+)(?: p1 (\w+))?")
 PKT_RE = re.compile(r"P +\d+ ch\d+ \S+ (\w+) ([0-9A-F]{64})")

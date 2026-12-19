@@ -2,7 +2,7 @@
 
 ESP32-S3 + nRF24L01+PA+LNA. The firmware (`src/`) sweeps and captures at 1 Mbit with
 "anchor" addresses (two symbols as a 40-chip address), so the nRF24 delivers 32-byte windows
-of the remote's frames. It also contains the older ESP32 Bluetooth transmitter (`lamp_tx.cpp`),
+of the remote's frames. It also contains the older ESP32 Bluetooth® LE radio transmitter (`lamp_tx.cpp`),
 which sends only on command. Wiring: [docs/hardware.md](../../docs/hardware.md).
 
 The nRF24 stays useful as an independent "ear" for the nRF52840 transmitter

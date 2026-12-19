@@ -1,5 +1,6 @@
 // nRF52840 RADIO driven directly (no SoftDevice): 1 Mbit GFSK (BLE 1M modulation, h = 0.5),
-// no whitening, no CRC, fixed-length packets, any frequency 2400-2483 MHz.
+// no whitening, no CRC, fixed-length packets, receive on 2400-2483 MHz; transmit
+// frequencies are limited to 2402-2480 MHz by txplan (TX_MHZ_MIN/MAX).
 #pragma once
 #include <stdint.h>
 #include "lumaro_frame.h"

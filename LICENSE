@@ -1,3 +1,13 @@
+Everything written for this project (code, documentation, photos, diagrams) is licensed under the
+MIT License below.
+
+Not covered (third-party material under its own license, see THIRD_PARTY_NOTICES.md):
+- tools/setup-gui/assets/transmitter.uf2: compiled firmware that also contains third-party
+  libraries.
+- tools/nrf24-scanner/LICENSE-lindby-velua-rf-bridge: the license notice of adapted code.
+
+-------------------------------------------------------------------------------
+
 MIT License
 
 Copyright (c) 2026 TobiNow

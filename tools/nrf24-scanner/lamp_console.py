@@ -13,7 +13,7 @@ Commands:
   Every command = one "tap" like the real remote: ~100 ms frames type A (byte 10 = code), then
   ~400 ms type B (byte 10 = 00), same counter value.
   chan 0|18|33      BLE channel: 0 = 2404 MHz (default), 18 = 2442 MHz, 33 = 2472 MHz
-  power 0-15        transmit power: -24 dBm + 3 dBm * n (default 11 = +9 dBm)
+  power 0-9         transmit power: -24 dBm + 3 dBm * n (default 8 = 0 dBm, max 9 = +3 dBm)
   events N          type-B advertising events per command, 20 ms apart (default 20)
   eventsa N         type-A events before them (default 5; 0 = only type B)
   seq               show the counter;  seq N  sets the next counter (decimal)
@@ -132,7 +132,7 @@ def main():
                     print(f"  BLE channel {ch}, nRF24 now listens on {2400 + BLE_TO_NRF[ch]} MHz")
                     continue
                 m = re.fullmatch(r"power (\d+)", line)
-                if m and int(m.group(1)) <= 15:
+                if m and int(m.group(1)) <= 9:
                     con.cmd(f"{m.group(1)}P"); print(f"  power {-24 + 3 * int(m.group(1))} dBm"); continue
                 m = re.fullmatch(r"events (\d+)", line)
                 if m and 1 <= int(m.group(1)) <= 255:

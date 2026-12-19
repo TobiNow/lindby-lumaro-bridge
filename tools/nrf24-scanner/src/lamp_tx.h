@@ -10,7 +10,7 @@ struct TxCfg {
   uint8_t pre;       // preamble symbols
   uint8_t events;    // advertising events of frame type B (b10 = 00) per send (20 ms apart)
   uint8_t anon;      // anonymous advertising (no AdvA in the extended header)
-  uint8_t power;     // esp_power_level_t index 0-15 (-24 dBm + 3 dBm steps)
+  uint8_t power;     // esp_power_level_t index 0-9 (-24 dBm + 3 dBm steps, capped at +3 dBm)
   uint8_t eventsA;   // events of frame type A (b10 = code) before the type-B frames (0 = only B)
 };
 extern TxCfg tx;

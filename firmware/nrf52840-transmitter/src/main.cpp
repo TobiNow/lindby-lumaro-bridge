@@ -21,8 +21,10 @@
 //   seq [N]                show / set the next counter value (hex)
 //   group G                default group (0-4)
 //   id XXXX [B12]          remote ID (MAC bytes 5-6) and byte 12, e.g. id 2EA5 F8
-//   power DBM              TX power in dBm (decimal): 8 7 6 5 4 3 2 0 -4 -8 -12 -16 -20 -40
-//   freqs [M[:K] ...]      show / set the frequency list (MHz decimal 2400-2483, max 8) with the
+//   power DBM              TX power in dBm (decimal): 8 7 6 5 4 3 2 0 -4 -8 -12 -16 -20 -40.
+//                          Default 0 dBm (1 mW); max. +8 dBm (6.3 mW) with `power 8`. Stay below
+//                          10 mW EIRP including antenna gain (BNetzA Vfg. 91/2025, band 57a).
+//   freqs [M[:K] ...]      show / set the frequency list (MHz decimal 2402-2480, max 8) with the
 //                          checksum constant K (hex) per entry; without :K the band default
 //                          (2404/2407 56, 2442/2445 7C, 2472/2475 9A, else 52 + MHz - 2400).
 //                          "freqs default" = the measured 6. Setting the list uses all entries.
@@ -101,7 +103,7 @@ struct Config {
   uint8_t group = 2;
   uint16_t aMs = 140;
   uint16_t bMs = 600;
-  int8_t power = 8;
+  int8_t power = 0;          // dBm, default 0 dBm = 1 mW (raise with `power`, max +8)
   Chan chans[MAX_CHANS];
   uint8_t nChans = 0;
   uint8_t pre = PRE_SYMBOLS;
@@ -458,7 +460,7 @@ static void cmdFreqs(char *a, char *b) {
     Chan c[MAX_CHANS];
     for (int i = 0; i < nt; i++)
       if (!txplan::parseChan(toks[i], c[i])) nt = -1;
-    if (nt < 1) { out.println("err freqs M[:Khex] (2400-2483, max 8) | default"); return; }
+    if (nt < 1) { out.println("err freqs M[:Khex] (2402-2480, max 8) | default"); return; }
     memcpy(cfg.chans, c, sizeof c);
     cfg.nChans = nt;
   }
@@ -479,7 +481,7 @@ static void cmdOnly(char *a, char *b) {
   for (int j = 0; j < nt; j++) {
     long v;
     int hit = -1;
-    if (parseDec(toks[j], 2400, 2483, v))
+    if (parseDec(toks[j], txplan::TX_MHZ_MIN, txplan::TX_MHZ_MAX, v))   // transmit range
       for (int i = 0; i < cfg.nChans; i++)
         if (cfg.chans[i].mhz == v) hit = i;
     if (hit < 0) { out.printf("err only: %s is not in the frequency list (freqs)\n", toks[j]); return; }

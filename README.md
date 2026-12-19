@@ -1,4 +1,9 @@
-# Lindby Lumaro remote bridge
+# Unofficial ESPHome bridge for Lindby Lumaro lights
+
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+An independent hobby project, **not affiliated with Lindby or Lampenwelt**. See the
+[disclaimer](#disclaimer) and the [radio regulations](#radio-regulations) before you build it.
 
 ## What this project does
 
@@ -67,6 +72,15 @@ cargo run --release
 The first `cargo run` compiles the wizard (a few minutes); later starts are instant. You can
 also start the built program directly: `tools/setup-gui/target/release/lumaro-setup`.
 
+### Use your own remote
+
+The box works with the remote that is already paired with your lamp: nothing new is paired. In
+Home Assistant press **Lamp 1 learn remote** and tap the lamp's group ON button on your remote
+about once a second until **Learn status** says it is learned (details in
+[firmware/esphome](firmware/esphome#teaching-the-box-a-remote)). The diagnostic **Lamp 1 remote**
+then shows your remote's ID. The IDs that appear in this repository (e.g. `2EA5`) belong to the
+author's remotes and are only examples.
+
 ## Status
 
 | Part | State |
@@ -81,6 +95,16 @@ also start the built program directly: `tools/setup-gui/target/release/lumaro-se
 ## Hardware and wiring
 
 Parts: see [Hardware you need](#hardware-you-need).
+
+### Test setup
+
+| Front | Top, with the wiring |
+|---|---|
+| ![Test setup from the front: Pro Micro nRF52840 in front, ESP32-S3 behind it, nRF24L01+ with antenna at the back](docs/pictures/test-setup-front.jpg) | ![Test setup from above: jumper wires from the ESP32-S3 to the Pro Micro and to the nRF24L01+](docs/pictures/test-setup-top.jpg) |
+
+The test setup: Pro Micro nRF52840 (transmitter, front left), diymore ESP32-S3 N16R8 (middle) and
+nRF24L01+PA+LNA with external antenna (receiver, back), all connected with
+female–female jumper wires as drawn below.
 
 ### Connections
 
@@ -159,6 +183,7 @@ it open and use 3V3.
 | Path | Content |
 |---|---|
 | [docs/protocol.md](docs/protocol.md) | the protocol, short and clean |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [LICENSES/](LICENSES) | third-party components, their licenses and required notices |
 | [docs/hardware.md](docs/hardware.md) | boards, wiring, what was ruled out and why |
 | [docs/research-log.md](docs/research-log.md) | the full reverse-engineering log with evidence |
 | [firmware/nrf52840-transmitter](firmware/nrf52840-transmitter) | PlatformIO firmware, serial console (USB and UART) |
@@ -173,6 +198,61 @@ it open and use 3V3.
 | [tools/rx_diag.py](tools/rx_diag.py) | receive diagnostics for the nRF52840 (bursts, scan, chips, bletest); result: the nRF52840 cannot receive the remote, the nRF24 does that |
 | [tools/nrf24-scanner](tools/nrf24-scanner) | ESP32-S3 + nRF24 research receiver firmware and the decoding scripts (the box itself runs ESPHome) |
 
+## How the protocol was obtained
+
+The protocol was worked out only by **observing the radio signals** of remotes and lamps that the
+author owns, with ordinary receivers (nRF24L01+, nRF52840), and by black-box tests: pressing
+buttons and sending test frames to the author's own lamp. The remote's case was opened only to read
+the markings on its circuit board; no chip was read out, decompiled or modified. **No vendor firmware was read out, decompiled or
+copied, and no encryption or access control was bypassed**: the protocol has none, only a
+checksum and a CRC. The purpose is interoperability with Home Assistant. The full log of the work
+is in [docs/research-log.md](docs/research-log.md).
+
+Use this project only with your own lamps and remotes. The receiver can hear any remote nearby,
+and the transmitter can send as any remote ID.
+
+## Radio regulations
+
+This project **transmits on 2.4 GHz**. You are responsible for operating it lawfully where you live.
+
+- **Germany:** the Bundesnetzagentur's general allocation for short-range devices,
+  [Vfg. 91/2025](https://www.bundesnetzagentur.de/Allgemeinzuteilungen), applies. The rest of the EU
+  follows Commission Decision 2006/771/EC as amended, with the same limits. For 2400.0–2483.5 MHz
+  it allows **10 mW EIRP** for short-range devices of non-specific use, on a non-exclusive basis:
+  you must not cause harmful interference and get no protection from it. Use is only allowed with
+  radio equipment that meets the Radio Equipment Directive 2014/53/EU (in Germany the FuAG), also
+  when you build it yourself; see the allocation's notes.
+- **The nRF52840 is the only transmitter of the box.** It sends only on the remote's six
+  frequencies (2404–2475 MHz), a few short frames per button press, and the firmware refuses any
+  frequency outside 2402–2480 MHz. Its default power is **0 dBm (1 mW)**. If the lamp is too far
+  away, you can raise it with the transmitter's `power` command up to **+8 dBm (6.3 mW)**, the
+  chip's maximum ([firmware/nrf52840-transmitter](firmware/nrf52840-transmitter)). At +8 dBm the
+  limit of 10 mW EIRP holds only with an antenna gain of at most 2 dBi, such as the board's own
+  small antenna. Don't fit a gain antenna.
+- **The nRF24L01+ (with PA+LNA) only receives.** The firmware never switches it to transmit: no
+  auto-acknowledge, no transmit commands, receive mode only, its power setting at the minimum, and
+  only channels 2400–2483 MHz.
+- **The ESP32-S3 uses Wi-Fi** with the ESP-IDF default Wi-Fi settings of its CE-marked radio module.
+- The research tools in [tools/nrf24-scanner](tools/nrf24-scanner) can also transmit with the
+  ESP32-S3's Bluetooth® LE radio for experiments; their power is capped at +3 dBm.
+- This is a do-it-yourself setup for personal experimentation, **not a product**. It has **no CE,
+  FCC or other certification**, and none is claimed.
+
+## Disclaimer
+
+This is an independent hobby project for personal experimentation, not a commercial product. It is
+**not affiliated with, endorsed or sponsored by** Lampenwelt GmbH or the LUQOM group (Lindby),
+LAMDEN, Espressif Systems, Nordic Semiconductor, Texas Instruments, the Connectivity Standards
+Alliance (Zigbee), the Bluetooth SIG, the Open Home Foundation (Home Assistant, ESPHome), or any
+other company named in this repository. Lindby, Lumaro and all other product and company names are
+trademarks or registered trademarks of their respective owners and are used here only to describe
+compatibility. The Bluetooth® word mark is owned by Bluetooth SIG, Inc.; this project only uses a
+Bluetooth LE radio mode for experiments and is not Bluetooth qualified.
+
+**No warranty: use at your own risk.** The software, the hardware instructions and the
+documentation are provided "as is", without warranty of any kind (see [LICENSE](LICENSE)). Wiring
+mistakes can damage the boards. Opening or modifying devices may void their warranty.
+
 ## Credits
 
 - Inspired by [lindby-velua-rf-bridge](https://github.com/HenrikBiscuit/lindby-velua-rf-bridge)
@@ -182,9 +262,14 @@ it open and use 3V3.
   started from that project's nRF24 tools (same wiring and register helpers); its license notice
   is kept there.
 - The idea of sending 802.15.4 chips as plain 1 Mbit GFSK comes from the published WazaBee
-  research (pivoting between BLE and 802.15.4 radios).
+  research: R. Cayre et al., "WazaBee: attacking Zigbee networks by diverting Bluetooth Low Energy
+  chips", IEEE/IFIP DSN 2021.
+- The research scanner's capture mode uses Travis Goodspeed's nRF24L01+ promiscuous-mode technique
+  ("Promiscuity is the nRF24L01+'s Duty", 2011).
+- Third-party libraries in the bundled firmware and their licenses:
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## AI Disclousure
+## AI disclosure
 
 This project was written with AI assistance (Claude, by Anthropic): the decoding scripts,
 the firmware and the documentation. All measurements and hardware tests were done on the
@@ -192,4 +277,5 @@ real remote and lamp.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE): the code, the documentation and the photos. Third-party components
+keep their own licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

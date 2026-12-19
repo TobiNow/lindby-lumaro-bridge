@@ -68,9 +68,9 @@ RX = 008 / P0.08). Answers and `rx` lines go to both. Every answer is one line s
 | `seq [N]` | show / set the next counter (hex) |
 | `group G` | default group |
 | `id XXXX [B12]` | remote ID and byte 12, e.g. `id 2EA5 F8` (remote 1, default) |
-| `power DBM` | 8 7 6 5 4 3 2 0 −4 −8 −12 −16 −20 −40 (default 8) |
+| `power DBM` | 8 7 6 5 4 3 2 0 −4 −8 −12 −16 −20 −40 (default 0 = 1 mW; +8 = 6.3 mW is the maximum, see [Radio regulations](../../README.md#radio-regulations)) |
 | `freqs` | show the list (`2404:56,2407:56,…`) and the subset in use |
-| `freqs M[:K] …` | set the list (max. 8, MHz 2400–2483) with the checksum constant K per entry; without `:K` the band default (else 0x52 + MHz − 2400). Example: `freqs 2404 2407:7C`. All entries are used |
+| `freqs M[:K] …` | set the list (max. 8, MHz 2402–2480; anything outside is refused) with the checksum constant K per entry; without `:K` the band default (else 0x52 + MHz − 2400). Example: `freqs 2404 2407:7C`. All entries are used |
 | `freqs default` | the measured six with their K |
 | `only M …` / `only all` | transmit on this subset of the list only, e.g. `only 2404` or `only 2407 2445 2475` |
 | `pre N` | preamble length in symbols, 1–24 (remote: 8) |

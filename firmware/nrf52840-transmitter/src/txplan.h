@@ -11,7 +11,12 @@
 namespace txplan {
 
 constexpr int MAX_CHANS = 8;
+// Receive-only commands (survey, rssi, bursts, rxfreq) may use the whole band 2400-2483 MHz.
 constexpr uint16_t MHZ_MIN = 2400, MHZ_MAX = 2483;
+// Transmit frequencies (freqs, only): a 1 Mbit GFSK signal is about 1 MHz wide, so its centre must
+// stay 2 MHz (bottom) / 3 MHz (top) inside 2400.0-2483.5 MHz (BNetzA Vfg. 91/2025, EU 2006/771/EC).
+constexpr uint16_t TX_MHZ_MIN = 2402, TX_MHZ_MAX = 2480;
+inline bool txFreqOk(long mhz) { return mhz >= TX_MHZ_MIN && mhz <= TX_MHZ_MAX; }
 
 struct Chan {
   uint16_t mhz;
@@ -22,7 +27,8 @@ struct Chan {
 // The measured list: 2404, 2407, 2442, 2445, 2472, 2475 with their band K, all used. Returns 6.
 int defaultChans(Chan *out);
 
-// "2404" (K from lumaro::defaultK) or "2404:56" (K in hex). use = true. false if malformed.
+// "2404" (K from lumaro::defaultK) or "2404:56" (K in hex). use = true. false if malformed or
+// outside the transmit range TX_MHZ_MIN..TX_MHZ_MAX.
 bool parseChan(const char *tok, Chan &c);
 
 // Writes "2404:56" into buf (the subset flag is shown separately by the status line).

@@ -15,7 +15,7 @@ import time
 
 import serial
 
-DEFAULT_PORT = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00"
+DEFAULT_PORT = "/dev/ttyACM0"   # or the stable name: ls /dev/serial/by-id/ (pass it with --port)
 STATUS_RE = re.compile(r"# mode (\w+)\s+ch (\d+) .*rate (\w+)\s+addr (\w+)")
 PHASES = [
     ("nothing", "Touch NOTHING - not the remote, not the mouse, not the keyboard"),

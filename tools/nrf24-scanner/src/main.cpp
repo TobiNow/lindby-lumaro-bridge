@@ -1,20 +1,23 @@
 // nRF24 SCANNER + LAMP TX - ESP32-S3 + nRF24L01+(PA+LNA)
 // Same wiring as lindby-velua-rf-bridge/tools/nrf24-button-recorder. The nRF24 never transmits.
-// Transmitting (only on command) is done by the ESP32-S3's own Bluetooth radio, see lamp_tx.cpp.
+// Parts of this file (SPI register helpers, wiring) are adapted from lindby-velua-rf-bridge by
+// HenrikBiscuit (MIT License, https://github.com/HenrikBiscuit/lindby-velua-rf-bridge); its notice is in
+// LICENSE-lindby-velua-rf-bridge. Everything else: MIT, see the repository's LICENSE.
+// Transmitting (only on command) is done by the ESP32-S3's own Bluetooth® LE radio, see lamp_tx.cpp.
 //
 // TX keys (nothing is ever sent automatically):
 //        O = send ON, F = send OFF, with group prefix: 2O = ON for group 2, 0O / O = no group
 //        T = tx settings   d / 2d = print the frame + BLE data that would be sent (no sending)
 //        <n>q = next sequence counter (decimal 0-255)   $<hex>; = remote ID (4 hex) or ID+byte12 (6 hex)
 //        <n>k = whitening offset (PDU bytes before the data)   <n>w = BLE channel index (0 = 2404 MHz)
-//        <n>e = advertising events per send   <n>m = anonymous 0/1   <n>P = power 0-15 (-24 dBm + 3n)
+//        <n>e = advertising events per send   <n>m = anonymous 0/1   <n>P = power 0-9 (-24 dBm + 3n, max +3 dBm)
 //        <n>L = preamble symbols (2-16)   <n>E = type-A events before the type-B events (0 = only B)
 //        <n>g = group for K   <n>K = send button code n (decimal, e.g. 20K = 0x14 = G2 OFF)
 //        Every send = one "tap" like the real remote: type A frames (b10 = code), then type B (b10 = 00)
 //
-// Mode SWEEP (default): steps through channels 0-125 (2400-2525 MHz) and samples the
+// Mode SWEEP (default): steps through channels 0-83 (2400-2483 MHz) and samples the
 //   nRF24's "received power detector" (RPD, > -64 dBm) on each. Every 250 ms one line:
-//     S <ms> |<126 chars, one per channel>|  top: ch(hits) ...
+//     S <ms> |<84 chars, one per channel>|  top: ch(hits) ...
 //   ' ' = nothing, '.' ':' '+' '#' = more and more hits. Hold a remote button -> its
 //   channels light up. 't' prints totals since the last 'z'.
 //
@@ -45,7 +48,7 @@ enum Mode { SWEEP, CAPTURE, IDLE };
 static Mode mode = SWEEP;
 static uint8_t channel = 2;
 static uint8_t rateIdx = 0;                              // 0=250k 1=1M 2=2M
-static const uint8_t RATE_REG[3] = {0x27, 0x07, 0x0F};   // + max power bits + bit0 (clone)
+static const uint8_t RATE_REG[3] = {0x21, 0x01, 0x09};   // 250k/1M/2M, RF_PWR -18 dBm (lowest; receive only), bit0 (clone)
 static const char *RATE_NAME[3] = {"250k", "1M", "2M"};
 
 struct AddrPat { uint8_t aw; uint8_t len; uint8_t air[5]; char name[11]; };
@@ -135,7 +138,7 @@ static void status() {
 }
 
 // ---- sweep -----------------------------------------------------------------------------------
-static const int NCH = 126;
+static const int NCH = 84;                // channels 0-83 = 2400-2483 MHz (the legal 2.4 GHz band)
 static uint16_t winHits[NCH];
 static uint32_t totHits[NCH];
 static uint32_t winSweeps = 0, totSweeps = 0, lastLine = 0;
@@ -243,7 +246,7 @@ void setup() {
   delay(150);
   Serial.println("\nNRF24 SCANNER (receive only) + LAMP TX via BLE (only on command)");
   configure();
-  Serial.printf("CONFIG 0x%02X RF_SETUP 0x%02X (expect 0x03 / 0x27 or 0x26)\n", readReg(0x00), readReg(0x06));
+  Serial.printf("CONFIG 0x%02X RF_SETUP 0x%02X (expect 0x03 / 0x21 or 0x20)\n", readReg(0x00), readReg(0x06));
   Serial.println("Keys: s=sweep p=capture x=pause | <n>c=channel +/-=ch+-1 | r=rate a=addr @<hex>;=custom addr &<hex>;=2nd addr | t=totals z=clear ?=status");
   txInit();
   txStatus();
@@ -298,7 +301,7 @@ void loop() {
       case 'x': digitalWrite(PIN_CE, LOW); mode = IDLE; status(); break;
       case 'c':
         if (numArg >= 0 && numArg < NCH) { channel = numArg; enterMode(mode == IDLE ? CAPTURE : mode); }
-        else Serial.println("# channel must be 0-125, e.g. 48c");
+        else Serial.println("# channel must be 0-83, e.g. 48c");
         break;
       case '+': channel = channel < NCH - 1 ? channel + 1 : channel; enterMode(mode == IDLE ? CAPTURE : mode); break;
       case '-': channel = channel > 0 ? channel - 1 : 0; enterMode(mode == IDLE ? CAPTURE : mode); break;
@@ -328,7 +331,7 @@ void loop() {
       case 'e': if (numArg >= 1 && numArg <= 255) tx.events = numArg; txStatus(); break;
       case 'E': if (numArg >= 0 && numArg <= 255) tx.eventsA = numArg; txStatus(); break;
       case 'm': if (numArg == 0 || numArg == 1) { tx.anon = numArg; txReconfigure(); } txStatus(); break;
-      case 'P': if (numArg >= 0 && numArg <= 15) { tx.power = numArg; txReconfigure(); } txStatus(); break;
+      case 'P': if (numArg >= 0 && numArg <= 9) { tx.power = numArg; txReconfigure(); } txStatus(); break;   // max +3 dBm: below 10 mW EIRP (BNetzA Vfg. 91/2025, 57a)
       case 'L': if (numArg >= 2 && numArg <= 16) tx.pre = numArg; txStatus(); break;
       default: break;
     }

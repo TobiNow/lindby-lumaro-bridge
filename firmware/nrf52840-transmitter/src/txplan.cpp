@@ -31,7 +31,7 @@ bool parseChan(const char *tok, Chan &c) {
   const char *colon = strchr(tok, ':');
   const char *end = colon ? colon : tok + strlen(tok);
   long mhz, k;
-  if (!parseUInt(tok, end, 10, MHZ_MIN, MHZ_MAX, mhz)) return false;
+  if (!parseUInt(tok, end, 10, TX_MHZ_MIN, TX_MHZ_MAX, mhz)) return false;   // transmit range
   if (colon) {
     if (!parseUInt(colon + 1, colon + 1 + strlen(colon + 1), 16, 0, 0xFF, k)) return false;
   } else {

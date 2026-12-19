@@ -1,6 +1,46 @@
+# secrets and local configuration (Wi-Fi, API keys)
+secrets.yaml
+*.secret.yaml
+*.local.yaml
+.env
+
+# build output
 .pio/
+.esphome/
+target/
+build/
 __pycache__/
 *.pyc
+compile_commands.json
+
+# compiled firmware and objects (the one bundled UF2 is the exception)
+*.bin
+*.elf
+*.hex
+*.uf2
+*.o
+*.a
+*.map
+!tools/setup-gui/assets/transmitter.uf2
+
+# Python environments and caches, assistant settings
+.venv/
+venv/
+.cache/
+.claude/
+
+# logs and raw captures
+*.log
+logs/
+
+# editors and operating systems
 .vscode/
-tools/nrf24-scanner/logs/
-tools/setup-gui/target/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# picture originals: commit only resized JPEGs without metadata
+docs/pictures/*.png
+docs/pictures/*.heic
+docs/pictures/originals/

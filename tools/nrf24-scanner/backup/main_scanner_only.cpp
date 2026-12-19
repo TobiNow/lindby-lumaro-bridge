@@ -1,9 +1,12 @@
 // nRF24 SCANNER (receive only) - ESP32-S3 + nRF24L01+(PA+LNA)
 // Same wiring as lindby-velua-rf-bridge/tools/nrf24-button-recorder. Never transmits.
+// Parts of this file (SPI register helpers, wiring) are adapted from lindby-velua-rf-bridge by
+// HenrikBiscuit (MIT License, https://github.com/HenrikBiscuit/lindby-velua-rf-bridge); its notice is in
+// LICENSE-lindby-velua-rf-bridge. Everything else: MIT, see the repository's LICENSE.
 //
-// Mode SWEEP (default): steps through channels 0-125 (2400-2525 MHz) and samples the
+// Mode SWEEP (default): steps through channels 0-83 (2400-2483 MHz) and samples the
 //   nRF24's "received power detector" (RPD, > -64 dBm) on each. Every 250 ms one line:
-//     S <ms> |<126 chars, one per channel>|  top: ch(hits) ...
+//     S <ms> |<84 chars, one per channel>|  top: ch(hits) ...
 //   ' ' = nothing, '.' ':' '+' '#' = more and more hits. Hold a remote button -> its
 //   channels light up. 't' prints totals since the last 'z'.
 //
@@ -33,7 +36,7 @@ enum Mode { SWEEP, CAPTURE, IDLE };
 static Mode mode = SWEEP;
 static uint8_t channel = 2;
 static uint8_t rateIdx = 0;                              // 0=250k 1=1M 2=2M
-static const uint8_t RATE_REG[3] = {0x27, 0x07, 0x0F};   // + max power bits + bit0 (clone)
+static const uint8_t RATE_REG[3] = {0x21, 0x01, 0x09};   // 250k/1M/2M, RF_PWR -18 dBm (lowest; receive only), bit0 (clone)
 static const char *RATE_NAME[3] = {"250k", "1M", "2M"};
 
 struct AddrPat { uint8_t aw; uint8_t len; uint8_t air[5]; char name[11]; };
@@ -121,7 +124,7 @@ static void status() {
 }
 
 // ---- sweep -----------------------------------------------------------------------------------
-static const int NCH = 126;
+static const int NCH = 84;                // channels 0-83 = 2400-2483 MHz (the legal 2.4 GHz band)
 static uint16_t winHits[NCH];
 static uint32_t totHits[NCH];
 static uint32_t winSweeps = 0, totSweeps = 0, lastLine = 0;
@@ -229,7 +232,7 @@ void setup() {
   delay(150);
   Serial.println("\nNRF24 SCANNER (receive only)");
   configure();
-  Serial.printf("CONFIG 0x%02X RF_SETUP 0x%02X (expect 0x03 / 0x27 or 0x26)\n", readReg(0x00), readReg(0x06));
+  Serial.printf("CONFIG 0x%02X RF_SETUP 0x%02X (expect 0x03 / 0x21 or 0x20)\n", readReg(0x00), readReg(0x06));
   Serial.println("Keys: s=sweep p=capture x=pause | <n>c=channel +/-=ch+-1 | r=rate a=addr @<hex>;=custom addr &<hex>;=2nd addr | t=totals z=clear ?=status");
   enterMode(SWEEP);
 }
@@ -269,7 +272,7 @@ void loop() {
       case 'x': digitalWrite(PIN_CE, LOW); mode = IDLE; status(); break;
       case 'c':
         if (numArg >= 0 && numArg < NCH) { channel = numArg; enterMode(mode == IDLE ? CAPTURE : mode); }
-        else Serial.println("# channel must be 0-125, e.g. 48c");
+        else Serial.println("# channel must be 0-83, e.g. 48c");
         break;
       case '+': channel = channel < NCH - 1 ? channel + 1 : channel; enterMode(mode == IDLE ? CAPTURE : mode); break;
       case '-': channel = channel > 0 ? channel - 1 : 0; enterMode(mode == IDLE ? CAPTURE : mode); break;

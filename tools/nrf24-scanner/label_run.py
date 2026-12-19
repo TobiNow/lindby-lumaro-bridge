@@ -20,7 +20,7 @@ import time
 
 import serial
 
-DEFAULT_PORT = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00"
+DEFAULT_PORT = "/dev/ttyACM0"   # or the stable name: ls /dev/serial/by-id/ (pass it with --port)
 DEFAULT_BUTTONS = ("G1 ON,G1 OFF,G2 ON,G2 OFF,G3 ON,G3 OFF,G4 ON,G4 OFF,"
                    "On (top),Off (top),G1 ON,G1 ON (hold 3 s)")
 STATUS_RE = re.compile(r"# mode (\w+)\s+ch (\d+) .*rate (\w+)\s+addr (\w+)(?: p1 (\w+))?")

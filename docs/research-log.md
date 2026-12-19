@@ -5,7 +5,11 @@ Goal: record and decode the 2.4 GHz protocol of the Lindby **Lumaro** track-ligh
 16 MHz crystal), so it can later be cloned (CC2500 + ESPHome, like
 [lindby-velua-rf-bridge](https://github.com/HenrikBiscuit/lindby-velua-rf-bridge)).
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
+
+> **Raw logs are not published.** Paths like `logs/device-monitor-….log` below refer to the author's
+> local serial captures (`logs/` and `*.log` are in `.gitignore`). The findings from them are written out
+> in this file; the captures themselves are not part of the repository.
 
 ---
 
@@ -132,7 +136,7 @@ Serial port: CH343 "COM" USB-C port → `/dev/ttyACM0`
 | Tool | Location | Purpose |
 |---|---|---|
 | Button recorder (Henrik) | `lindby-velua-rf-bridge/tools/nrf24-button-recorder` | Only for sync `B9 A1 99` @ 250 kbps. Unchanged. |
-| nRF24 scanner (our own) | `nrf24-scanner/` | Receive only. Sweep (RPD over channels 0–125) and capture (promiscuous, address 00AA/0055/AAAAAA/555555 or custom via `@<hex>;`, 2–5 bytes in on-air order, 250k/1M/2M). Keys: `s` `p` `x` `<n>c` `+` `-` `r` `a` `@…;` `t` `z` `?` |
+| nRF24 scanner (our own) | `nrf24-scanner/` | Receive only. Sweep (RPD over channels 0–83; 0–125 until 2026-12-19) and capture (promiscuous, address 00AA/0055/AAAAAA/555555 or custom via `@<hex>;`, 2–5 bytes in on-air order, 250k/1M/2M). Keys: `s` `p` `x` `<n>c` `+` `-` `r` `a` `@…;` `t` `z` `?` |
 | **Frame walker** | `nrf24-scanner/walk_frame.py` | Hold a button; the script moves the receive anchor (two symbols as a 40-chip address, pipes 0+1) step by step through the frame until all 15 MAC bytes are read, then tests CRC-16 variants (802.15.4/KERMIT, X25, XMODEM, CCITT-FALSE). Results in `walks.json`, log `logs/walk-*.log`. |
 | **Button learn / recognise** | `nrf24-scanner/remote_id.py` | `learn` / `test` / `quiz` / `list`. Scanner at ch75 1M, addresses `C0EF5CD9C0`/`3F10A3263F`; each packet decoded into 8 symbol nibbles (Rk → (8−k) mod 8, Ik → 8 + (8−k) mod 8); fingerprint = 4-symbol sequences, TF-IDF cosine. Learned packets in `nrf24-scanner/buttons.json`, raw log `logs/remote_id-*.log`. |
 | Labelled button capture | `nrf24-scanner/label_run.py` | One channel (default ch50, 1M, sync EBE85F75), prompts button by button (Enter, then press), shows distinct 5-byte packets per button, log `nrf24-scanner/logs/label-*.log` |
@@ -510,7 +514,7 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
      Check K = 56 / 7C with ID 5F29 and byte 12 F4.
   4. `survey 60` while holding a button repeatedly at ~30 cm, then at ~3 m (frequency-pair question).
   Save the console logs; `capture_frames.py` can be extended to read the `rx` lines into the test data.
-- **2026-12-19: Board A (Pro Micro nRF52840, device id ) arrived – bootloader check and self
+- **2026-12-19: Board A (Pro Micro nRF52840) arrived – bootloader check and self
   test PASSED.** USB ID 239a:00b3 "nice!nano", drive NICENANO, `INFO_UF2.TXT`: UF2 Bootloader 0.6.0,
   Model nice!nano, Board-ID nRF52840-nicenano, **SoftDevice S140 version 6.1.1** (→ our builds fit, app at
   0x26000). Self-test sketch flashed by copying the UF2 (board re-enumerates as 239a:8029 "Feather nRF52840
@@ -725,3 +729,48 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
   with `-s default_remote_id 0x0000`, so all slots start unlearned); the author's YAML keeps 2EA5, behaviour unchanged.
   Unit tests pass, and the config with the override validates with `esphome config`. Not yet tried end to end
   on a fresh board.
+- **2026-12-19: RF compliance check (Germany, BNetzA Vfg. 91/2025).** 2400–2483.5 MHz: 10 mW EIRP for SRD of
+  non-specific use (57a); 100 mW EIRP and 10 mW/MHz for wideband data (57c). Equipment must meet the FuAG/RED
+  requirements, also when self-built. Findings:
+  - **nRF24L01+PA+LNA: verified receive-only.** EN_AA = 0, CRC off, FEATURE/DYNPD = 0, no TX command
+    (W_TX_PAYLOAD / W_ACK_PAYLOAD) anywhere, CONFIG only 0x00 or 0x03 (PRIM_RX), no RF24 library. After a module
+    reset CONFIG = 0x08 (powered down, TX FIFO empty), so it can't transmit. An audit by another agent that reported
+    failures cited `lamp_tx.cpp`, which contains no nRF24 code: its findings were wrong.
+  - Fail-safes added anyway: RF_PWR = −18 dBm (`RF_SETUP` 0x01 in the box, 0x21/0x01/0x09 in the scanner), box
+    channel guard 0–83, scanner sweep and channel keys limited to 0–83 (2400–2483 MHz). Receiving outside the band
+    was never an emission.
+  - **ESP32-S3 BLE research transmitter** (`lamp_tx.cpp`): power was settable up to +21 dBm (above 10 mW EIRP).
+    Now capped at index 9 = +3 dBm (key `P` and in `applyConfig`). Default 0 dBm unchanged.
+  - ESP32-S3 Wi-Fi: ESP-IDF defaults (certified module), no override. nRF52840 transmitter: still +8 dBm
+    (6.3 mW) by default, which needs a range test before lowering it to 0 dBm.
+  - Box and scanner compile; PC tests pass. Not yet flashed.
+- **2026-12-19: Preparing the public release.** Box flashed with the RX-only fail-safes; the user confirmed that
+  remote presses still arrive in Home Assistant. Third-party check of everything bundled: the transmitter UF2 links
+  the Adafruit nRF52 core 1.7.0 incl. SPI and variant (LGPL-2.1), Adafruit utilities (BSD-3), TinyUSB 3.6.0 (MIT),
+  FreeRTOS 10.0.1 (MIT), nrfx/MDK (BSD-3), SoftDevice API headers (Nordic 5-clause), CMSIS 5.7.0 (Apache-2.0) and
+  the GCC/newlib runtime; no SoftDevice or bootloader. Notices in `THIRD_PARTY_NOTICES.md`, license texts in
+  `LICENSES/`, Rust crate list in `tools/setup-gui/THIRD_PARTY_CRATES.md`. Licensing: everything of our own under MIT.
+  README: disclaimer, radio regulations, how the protocol was obtained. USB serial numbers removed. Photos: only
+  JFIF headers, no EXIF/GPS/XMP/ICC; PNG originals ignored.
+- **2026-12-19: Pre-release audit, items 1–8.**
+  - **nRF52840 transmit power:** default lowered from +8 dBm to **0 dBm (1 mW)** (`main.cpp`, `Settings::power`);
+    `power 8` still allows +8 dBm (6.3 mW, below 10 mW EIRP only with ≤ 2 dBi antenna gain). UF2 rebuilt and
+    copied to `tools/setup-gui/assets/transmitter.uf2` (sha256 `ef8cc311…5c4a`, identical to the build, blocks
+    0x26000–0x38B00, application only). **Not yet flashed to the box; range test at 0 dBm still to do.**
+  - **nRF52840 transmit frequencies:** `freqs`, `only` and `send` now refuse anything outside **2402–2480 MHz**
+    (`txplan::TX_MHZ_MIN/MAX`, `txFreqOk`); the receive tools (`rssi`, `survey`, `scan`) keep 2400–2483. Host tests
+    for 2401/2481/2400/2483 (rejected) and 2402/2480 (accepted).
+  - **ESP32-S3 BLE research transmitter:** consistent: channel key `w` 0–36 = 2404–2478 MHz, power capped at
+    index 9 (+3 dBm). `lamp_console.py` help and check corrected (was "0-15, default 11 = +9 dBm").
+  - **Licensing:** notices, `LICENSES/` and the crate list are not ignored; no CC BY or 3D files left. Versions
+    re-checked against the rebuild (core 1.10700.0, nordicnrf52 11.1.0, CMSIS 5.7.0, GCC 7.2.1). License
+    section added to `tools/setup-gui/README.md` (a distributed binary must ship the notices, the crate list and
+    the LGPL source). Notices state that each release with the UF2 carries the Adafruit_nRF52_Arduino 1.7.0
+    source archive.
+  - **`.gitignore`:** build output (`*.bin/elf/hex/uf2/o/a/map`, `build/`, `compile_commands.json`), Python envs,
+    `.cache/`, `.claude/`, `*.heic`; exception `!tools/setup-gui/assets/transmitter.uf2`.
+  - **README wording:** the remote's case was opened only to read the PCB markings; ESP32 Wi-Fi uses the ESP-IDF
+    defaults of a CE-marked module.
+  - **Open, for the author:** git history still has the university e-mail as author and the ESP32 USB serial in
+    old commits (history rewrite prepared, not run); the ESPHome `default_remote_id` is still `0x2EA5`
+    (proposal: `0x0000`).

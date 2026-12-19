@@ -6,6 +6,10 @@
 // Setup as in the nRF24 scanner that heard the remote (tools/nrf24-scanner): 1 Mbit/s, CRC off,
 // no auto-ack, 5-byte addresses (= 40 chips of the frame), 32-byte payload, pipes 0 and 1.
 // The radio is checked every 2 s and set up again if it lost its configuration (power dip).
+// RX only by design (German/EU 2.4 GHz rules; the PA+LNA module could transmit far above 10 mW):
+// auto-ack off (EN_AA = 0, CRC off, so no ACK can ever be sent), no TX command is ever written
+// (W_TX_PAYLOAD / W_ACK_PAYLOAD), CONFIG is only 0x00 or 0x03 (PRIM_RX), the channel is limited to
+// 2400-2483 MHz and RF_PWR is set to its minimum (-18 dBm) as a fail-safe.
 #pragma once
 #include <cstring>
 #include "driver/gpio.h"
@@ -25,6 +29,10 @@ class Radio {
  public:
   // pins: SPI (SCK, MISO, MOSI, CSN), CE; channel = MHz - 2400
   bool begin(int sck, int miso, int mosi, int csn, int ce, int channel) {
+    if (channel < 0 || channel > 83) {               // only 2400-2483 MHz
+      ESP_LOGE(TAG, "channel %d outside 0-83 (2400-2483 MHz), receiver not started", channel);
+      return false;
+    }
     ce_ = (gpio_num_t) ce;
     ch_ = channel;
     gpio_config_t io = {};
@@ -74,6 +82,8 @@ class Radio {
   uint8_t rf_setup_reg() const { return rf_reg_; }
 
  private:
+  // RF_DR 1 Mbit/s, RF_PWR = 00 (-18 dBm, lowest), bit 0 = LNA gain on clones (ignored by the nRF24L01+)
+  static constexpr uint8_t RF_SETUP = 0x01;
   static void task_entry(void *p) { static_cast<Radio *>(p)->task(); }
 
   uint8_t xfer(uint8_t cmd, const uint8_t *tx, uint8_t *rx, int n) {
@@ -106,7 +116,7 @@ class Radio {
     write_reg(0x00, 0x00);
     write_reg(0x01, 0x00);                           // no auto-ack
     write_reg(0x04, 0x00);                           // no retries
-    write_reg(0x06, 0x07);                           // 1 Mbit/s, max. LNA gain bits (receive only)
+    write_reg(0x06, RF_SETUP);                       // 1 Mbit/s, RF_PWR -18 dBm (never transmits anyway)
     write_reg(0x05, ch_);
     write_reg(0x1C, 0x00);
     write_reg(0x1D, 0x00);
@@ -121,7 +131,7 @@ class Radio {
     write_reg(0x07, 0x70);
     cfg_reg_ = read_reg(0x00);
     rf_reg_ = read_reg(0x06);
-    ok_ = cfg_reg_ == 0x03 && (rf_reg_ & 0xFE) == 0x06;
+    ok_ = cfg_reg_ == 0x03 && (rf_reg_ & 0xFE) == (RF_SETUP & 0xFE);
     if (n) gpio_set_level(ce_, 1);
   }
 
@@ -142,7 +152,7 @@ class Radio {
         last_check = now;
         cfg_reg_ = read_reg(0x00);
         rf_reg_ = read_reg(0x06);
-        bool good = cfg_reg_ == 0x03 && (rf_reg_ & 0xFE) == 0x06;
+        bool good = cfg_reg_ == 0x03 && (rf_reg_ & 0xFE) == (RF_SETUP & 0xFE);
         if (!good) {
           if (ok_) ESP_LOGW(TAG, "nRF24 lost its setup (CONFIG %02X RF_SETUP %02X), setting it up again", cfg_reg_, rf_reg_);
           configure();

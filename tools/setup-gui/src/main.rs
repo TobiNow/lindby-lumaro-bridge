@@ -517,7 +517,8 @@ impl eframe::App for App {
 
         egui::Panel::left("steps").resizable(false).exact_size(190.0).show(ui, |ui| {
             ui.add_space(10.0);
-            ui.label(RichText::new("Lumaro setup").heading());
+            ui.label(RichText::new("Lumaro bridge setup").heading());
+            ui.label(RichText::new("unofficial, not affiliated with Lindby").weak().small());
             ui.add_space(10.0);
             for (i, name) in STEPS.iter().enumerate() {
                 let mark = if self.step_done(i) { "✔" } else { " " };
@@ -641,7 +642,7 @@ fn job_view(ui: &mut egui::Ui, id: &str, job: &Option<Job>) {
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Lumaro setup")
+            .with_title("Lumaro bridge setup (unofficial)")
             .with_app_id("lumaro-setup")
             .with_inner_size([1060.0, 760.0])
             .with_min_inner_size([760.0, 520.0]),

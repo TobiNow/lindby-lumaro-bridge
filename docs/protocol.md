@@ -106,7 +106,8 @@ each frame's preamble and SFD does not depend on the round timing.
 remote 1 (ID 2EA5, byte 12 F8), group 2, buttons "G2 ON" (05) / "G2 OFF" (14), 14 taps with counters D3–E0.
 Sent exactly as described above: preamble 8 × symbol 0, SFD, PHR, 15 MAC bytes with the band-dependent byte 11,
 on all 6 frequencies (2404, 2407, 2442, 2445, 2472, 2475), BLE 1M modulation (±250 kHz) with the radio's own 8-bit
-preamble in front, A block ~146 ms (17 rounds) + B block ~602 ms (70 rounds), round ≈ 8.6 ms, +8 dBm.
+preamble in front, A block ~146 ms (17 rounds) + B block ~602 ms (70 rounds), round ≈ 8.6 ms, +8 dBm
+(the firmware's default has been 0 dBm since 2026-12-19; +8 dBm is still possible with `power 8`).
 This confirms the frame format, the chip coding, the checksum rule (byte 11) and the CRC.
 
 ## Pairing (from the manual, not yet recorded)
