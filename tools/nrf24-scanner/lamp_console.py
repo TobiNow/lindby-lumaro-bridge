@@ -96,10 +96,10 @@ def main():
         sc = r.Scanner(r.DEFAULT_PORT, log)
         try:
             sc.setup(BLE_TO_NRF[0], a0=r.ANCH0, a1=r.ANCH1)   # nRF24: 2404 MHz, remote ID anchors
-            for k in ("$2EA5F8;", "0w", "12k", "11P", "20e", "5E", "0m"):
+            for k in ("$2EA5F8;", "0w", "12k", "9P", "20e", "5E", "0m"):
                 sc.ser.write(k.encode()); time.sleep(0.3)
             con = Console(sc)
-            print(f"LAMP console. Remote-1 ID 2E A5, 2404 MHz, +9 dBm. Last remote-1 counter: "
+            print(f"LAMP console. Remote-1 ID 2E A5, 2404 MHz, +3 dBm. Last remote-1 counter: "
                   f"{con.max_seq if con.max_seq is None else hex(con.max_seq)}. Log: {logpath}")
             print("Commands: on, off, on2, off2, g2on, g2off, code N G, chan 0|18|33, power N, events N, "
                   "eventsa N, seq [N], quit")
