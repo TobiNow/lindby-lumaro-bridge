@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .vscode/
 tools/nrf24-scanner/logs/
+tools/setup-gui/target/

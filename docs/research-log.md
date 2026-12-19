@@ -715,3 +715,13 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
     so step → HA value → step changed the step and the planner "corrected" each remote press. Fix: fields set by
     name from substitutions, `params_ok()` check (falls back to the defaults), round-trip test for every step.
   - HA "Brightness ± (hold 2 s)" buttons were aimed at lamp 2 ("Target lamp" select) → nothing sent; not a bug.
+- **2026-12-19: Setup wizard for other users** ([tools/setup-gui](../tools/setup-gui), Rust + egui, Linux). It
+  walks through the parts checklist, checks the computer (Python venv, serial group, disk space) and installs
+  ESPHome 2026.12.1 into `~/.local/share/lumaro-setup`. It asks for the Wi-Fi and generates the API key and the
+  fallback password. It flashes the nRF52840 by copying the built-in UF2 to the bootloader drive (refuses unless
+  `INFO_UF2.TXT` names S140 6.1.1) and checks it with `dump`. It builds and uploads the ESP32 firmware with ESPHome
+  and watches the ESP32's log for its IP address. Then it shows the wiring with a tick list and the Home Assistant
+  steps. Firmware change for it: `default_remote_id: "0x0000"` now means "no default remote" (the wizard builds
+  with `-s default_remote_id 0x0000`, so all slots start unlearned); the author's YAML keeps 2EA5, behaviour unchanged.
+  Unit tests pass, and the config with the override validates with `esphome config`. Not yet tried end to end
+  on a fresh board.

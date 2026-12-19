@@ -33,7 +33,8 @@ w('''# Lindby Lumaro bridge: ESP32-S3 (ESPHome, Wi-Fi) + nRF52840 (sends) + nRF2
 substitutions:
   name: lumaro-bridge
   friendly_name: Lumaro
-  # lamp 1 on the very first start (before anything is learned): remote 1, group 2
+  # lamp 1 on the very first start (before anything is learned): remote 1, group 2.
+  # "0x0000" = no default, all slots start unlearned (the setup tool builds with that)
   default_remote_id: "0x2EA5"
   default_remote_b12: "0xF8"
   default_group: "2"
@@ -95,7 +96,7 @@ esphome:
           if (id(slots_pref).load(&sl)) {
             for (int i = 1; i <= lumaro::SLOTS; i++)
               if (sl.s[i].used) sl.s[i].seq = (sl.s[i].seq + ${seq_boot_offset}) & 0xFF;
-          } else {
+          } else if (${default_remote_id} != 0) {
             sl.s[1] = {1, {(uint8_t)(${default_remote_id} >> 8), (uint8_t)(${default_remote_id} & 0xFF)},
                        (uint8_t)${default_remote_b12}, ${default_group}, 0xD2};
           }

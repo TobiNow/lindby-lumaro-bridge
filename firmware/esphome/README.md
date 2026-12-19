@@ -20,7 +20,8 @@ edit `lumaro-bridge.yaml` by hand.
 The box has **4 lamp slots**. A slot is one lamp (or one group of lamps) and stores the remote it is
 paired with: the remote's ID (bytes 5–6), byte 12, and the group. The box sends **as that remote**,
 so the lamp needs no new pairing: it keeps its own remote, and the box learns that remote by
-listening. Slot 1 starts with remote 1 (ID 2EA5, byte 12 F8, group 2), see the substitutions.
+listening. Slot 1 starts with remote 1 (ID 2EA5, byte 12 F8, group 2), see the substitutions;
+with `default_remote_id: "0x0000"` all slots start unlearned (the setup wizard builds that way).
 Learned slots are saved in flash and survive restarts.
 
 ### Teaching the box a remote
@@ -146,9 +147,13 @@ nRF52840 (transmitter), UART:
 | GND | — | GND |
 | 3V3 | → | RAW |
 
-RAW is the Pro Micro's battery input, so the ESP32's 3V3 can feed it. **Never plug USB into the
-Pro Micro while RAW is wired to the ESP32** (its charger would push ~4.2 V into the ESP32's 3.3 V
-rail). Details and alternatives: [README.md](../../README.md#hardware-and-wiring).
+RAW is the Pro Micro's battery input, so the ESP32's 3V3 can feed it.
+
+> [!CAUTION]
+> **Never plug a USB cable into the Pro Micro nRF52840 while its RAW pin is wired to the ESP32.**
+> Its charging circuit would push up to ~4.2 V into the ESP32's 3.3 V rail. To flash or test the
+> Pro Micro over USB, disconnect the RAW wire first (GND and the data wires can stay).
+> Details and alternatives: [README.md](../../README.md#hardware-and-wiring).
 
 nRF24L01+ (receiver), SPI:
 

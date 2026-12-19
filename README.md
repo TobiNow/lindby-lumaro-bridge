@@ -1,8 +1,12 @@
 # Lindby Lumaro remote bridge
 
-Goal: control a **Lindby Lumaro** track-light system from Home Assistant by sending the same
-2.4 GHz frames as its original 31-button remote (Art.-No. 10027013, PCB "LAMDEN Lighting
-CCT+RGB-31Key").
+## What this project does
+
+A **bridge between the Lindby Lumaro track-light system and ESPHome, and through it Home
+Assistant**. A small box (ESP32-S3 running ESPHome, plus two cheap 2.4 GHz radio boards) sends the
+same 2.4 GHz frames as the lamp's original 31-button remote (Art.-No. 10027013, PCB "LAMDEN
+Lighting CCT+RGB-31Key"). The lamps then show up in Home Assistant as normal lights with on/off,
+brightness and colour temperature.
 
 ```
                                      ┌──UART──> nRF52840  ))) 2.4 GHz ))) lamp
@@ -10,8 +14,58 @@ Home Assistant <──Wi-Fi──> ESP32-S3 (ESPHome)
                                      └──SPI───< nRF24L01+ <))) original remote
 ```
 
-The nRF52840 sends as the lamp's own remote; the nRF24L01+ hears the original remotes, so Home
-Assistant follows presses on the remote and the box can learn a lamp's remote by listening.
+- The **nRF52840** sends as the lamp's own remote, so the lamp needs no new pairing.
+- The **nRF24L01+** hears the original remotes: Home Assistant follows presses on the remote, and
+  the box learns a lamp's remote just by listening.
+- Up to 4 lamps (one per remote group or remote); the original remotes keep working.
+
+## Get started quickly
+
+### Hardware you need
+
+| Part | Notes |
+|---|---|
+| ESP32-S3 board | Wi-Fi + ESPHome. Used here: diymore ESP32-S3 N16R8; any ESP32 with Wi-Fi and a free UART works (adjust the pins) |
+| Pro Micro nRF52840 | the transmitter. nice!nano clone, also sold as "SuperMini nRF52840", with UF2 bootloader |
+| nRF24L01+ module | the receiver. Used here: nRF24L01+PA+LNA with external antenna, powered directly from 3V3 (no adapter board) |
+| 10–100 µF capacitor | optional, across the nRF24's VCC/GND |
+| 12 jumper wires | female–female (Dupont): 4 for the nRF52840, 8 for the nRF24 |
+| USB-C power supply + cable | 5 V, 1 A is plenty; the cable must carry data for flashing |
+| Tweezers or a short wire | to tap the Pro Micro's RST to GND (bootloader) |
+| Box | optional |
+
+### Setup wizard (experimental)
+
+The setup wizard [tools/setup-gui](tools/setup-gui) walks you through everything:
+
+1. checking that you have every part;
+2. checking your computer and installing ESPHome into its own folder;
+3. entering your Wi-Fi details;
+4. flashing the nRF52840, then the ESP32, one at a time over USB before anything is wired;
+5. the wiring;
+6. adding the box to Home Assistant and teaching it your remote.
+
+> [!WARNING]
+> **Experimental:** the wizard has not been fully tested yet. It is meant for **Linux only** and has
+> only been tried on Linux so far. If a step fails, the manual way is described in
+> [firmware/esphome](firmware/esphome) and [firmware/nrf52840-transmitter](firmware/nrf52840-transmitter).
+
+> [!CAUTION]
+> **Never plug a USB cable into the Pro Micro nRF52840 while its RAW pin is wired to the ESP32.**
+> Its charging circuit would push up to ~4.2 V into the ESP32's 3.3 V rail. To flash or test the
+> Pro Micro over USB, disconnect the RAW wire first (GND and the data wires can stay).
+
+You need `git` and a Rust toolchain ([rustup.rs](https://rustup.rs)). Everything else (Python
+check, ESPHome, compiler) is handled by the wizard.
+
+```
+git clone https://github.com/TobiNow/lindby-lumaro-bridge.git
+cd lindby-lumaro-bridge/tools/setup-gui
+cargo run --release
+```
+
+The first `cargo run` compiles the wizard (a few minutes); later starts are instant. You can
+also start the built program directly: `tools/setup-gui/target/release/lumaro-setup`.
 
 ## Status
 
@@ -26,17 +80,7 @@ Assistant follows presses on the remote and the box can learn a lamp's remote by
 
 ## Hardware and wiring
 
-### Parts
-
-| Part | Notes |
-|---|---|
-| ESP32-S3 board | Wi-Fi + ESPHome. Used here: diymore ESP32-S3 N16R8; any ESP32 with Wi-Fi and a free UART works (adjust the pins) |
-| Pro Micro nRF52840 | the transmitter. nice!nano clone, also sold as "SuperMini nRF52840", with UF2 bootloader |
-| nRF24L01+ module | the receiver. Used here: nRF24L01+PA+LNA with external antenna, powered directly from 3V3 (no adapter board) |
-| 10–100 µF capacitor | optional, across the nRF24's VCC/GND |
-| 12 jumper wires | female–female (Dupont): 4 for the nRF52840, 8 for the nRF24 |
-| USB-C power supply + cable | 5 V, 1 A is plenty |
-| Box | optional |
+Parts: see [Hardware you need](#hardware-you-need).
 
 ### Connections
 
@@ -84,10 +128,11 @@ UART: 115200 baud, 3.3 V logic on both sides (no level shifter needed).
 **Power:** RAW is the Pro Micro's battery input (labelled "BATTERY+", same as B+, made for one
 Li-ion cell, ~3.0–4.2 V), so the ESP32-S3's 3V3 pin can feed it directly. No solder jumper needed.
 
-- **Never plug USB into the Pro Micro while RAW is wired to the ESP32.** Its charging circuit
-  would then try to charge the "battery" and push up to ~4.2 V into the ESP32's 3.3 V rail. To
-  flash or test the Pro Micro over USB, disconnect the RAW wire first (GND and the data wires can
-  stay).
+> [!CAUTION]
+> **Never plug a USB cable into the Pro Micro nRF52840 while its RAW pin is wired to the ESP32.**
+> Its charging circuit would push up to ~4.2 V into the ESP32's 3.3 V rail. To flash or test the
+> Pro Micro over USB, disconnect the RAW wire first (GND and the data wires can stay).
+
 - Don't feed power into the Pro Micro's **VCC** pin: it's a 3.3 V **output** of its regulator,
   switched off when P0.13 is low.
 - Alternative: give the Pro Micro its own USB cable from the same power supply and leave the RAW
@@ -119,6 +164,7 @@ it open and use 3V3.
 | [firmware/nrf52840-transmitter](firmware/nrf52840-transmitter) | PlatformIO firmware, serial console (USB and UART) |
 | [firmware/nrf52840-selftest](firmware/nrf52840-selftest) | first flash on a new board: LED, USB/UART echo, SoftDevice and interrupt check (no radio) |
 | [firmware/esphome](firmware/esphome) | ESPHome configuration for the ESP32-S3 (Wi-Fi, Home Assistant, nRF24 receiver, lamp slots and learning) |
+| [tools/setup-gui](tools/setup-gui) | setup wizard (Rust, egui): parts, flashing both boards, Wi-Fi, wiring, Home Assistant |
 | [tools/lumaro_frame.py](tools/lumaro_frame.py) | Python reference of the frame encoding |
 | [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames |
 | [tools/capture_frames.py](tools/capture_frames.py), [tools/testdata](tools/testdata) | captured remote frames (from the nRF24 logs) as test data |

@@ -1,0 +1,14 @@
+[package]
+name = "lumaro-setup"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Setup wizard for the Lindby Lumaro bridge: parts, flashing, Wi-Fi, wiring"
+
+[dependencies]
+eframe = "0.38"
+# no libudev: ports are found through /dev/serial/by-id, so the binary runs on any distro
+serialport = { version = "4", default-features = false }
+
+[profile.release]
+strip = true
