@@ -62,18 +62,19 @@ preamble 8 × symbol 0 | SFD A7 | PHR 0F (15 bytes) | MAC 15 bytes
 
 | Function | Behaviour |
 |---|---|
-| Brightness | 15 steps. Presets 10 / 20 / 50 / 75 %; "+" works above 75 % up to the maximum |
+| Brightness | 15 taps from the highest to the lowest level (16 levels). The 10 % preset is **one tap above the lowest level**; presets 10 / 20 / 50 / 75 %; "+" works above 75 % up to the maximum |
 | Colour temperature | 20 steps. WW = warmest, CW = colder (~75 % warm), DL = bluer, CDL = coldest |
 | Independence | brightness and colour don't affect each other |
 | Holding +, −, warmer, colder | fades continuously (codes \| 0x80, then \| 0xC0) |
 | Ends | extra taps at the lowest/highest step change nothing |
+| Holding +/−/warmer/colder | fades smoothly, starting at once (no visible steps); whole brightness range ≈ 5 s, whole colour range ≈ 5–6 s |
 | After switching the power on | 100 %, warmest |
 | ED | "easy dim": dims to a low level |
 | Lock | locks the remote ("button lock") |
 | M ON / M OFF | memory function on/off (per manual); did not survive a full power cut in the user's test |
 
 Not yet known: the exact percentages of the steps, the real Kelvin values, the exact positions of
-CW and DL on the 20-step scale, how many steps a held button fades per second.
+CW and DL on the 20-step scale, the positions of the 20/50/75 % presets on the 15-tap scale (assumed linear: taps 3 / 7 / 11 above the lowest level).
 
 ## Timing (one tap)
 
@@ -99,6 +100,15 @@ Expected slot ≈ 40 + 8 + 1376 µs ≈ 1.43 ms instead of 1.36 ms, round of 6 �
 real values (ramp, frame and slot time per burst) in every "ok sent" line. A receiver that syncs on
 each frame's preamble and SFD does not depend on the round timing.
 
+## Verified by the lamp (2026-12-19)
+
+**The lamp reacts to frames sent by the nRF52840** (`firmware/nrf52840-transmitter`, `tools/send_test.py`):
+remote 1 (ID 2EA5, byte 12 F8), group 2, buttons "G2 ON" (05) / "G2 OFF" (14), 14 taps with counters D3–E0.
+Sent exactly as described above: preamble 8 × symbol 0, SFD, PHR, 15 MAC bytes with the band-dependent byte 11,
+on all 6 frequencies (2404, 2407, 2442, 2445, 2472, 2475), BLE 1M modulation (±250 kHz) with the radio's own 8-bit
+preamble in front, A block ~146 ms (17 rounds) + B block ~602 ms (70 rounds), round ≈ 8.6 ms, +8 dBm.
+This confirms the frame format, the chip coding, the checksum rule (byte 11) and the CRC.
+
 ## Pairing (from the manual, not yet recorded)
 
 Hold the group button while switching the lamp on; the lamp blinks once. The lamp never
@@ -107,8 +117,15 @@ in the lamp.
 
 ## Open questions
 
-- Does the lamp check the counter? (A counter just above the real remote's did not help with the
-  ESP32 BLE transmitter, but that transmitter also sent far fewer frames on fewer frequencies.)
+- Does the lamp check the counter? Counter D3 (one above the last *recorded* value D2 of 2026-12-18) worked,
+  although the real remote had been pressed many times since without being recorded → the lamp does not seem
+  to require a counter above the real remote's (not proven: the remote's current counter is unknown).
+  User test: lamp switched OFF with the real remote, then ON with the console → works. The real remote had been
+  pressed many times that day, so its counter was almost certainly past our D3–E0 → the lamp evidently accepts
+  counters below the remote's latest one. Still possible: it drops a frame whose counter equals the previous
+  one (repeat filter for the many frames of one tap) – our sender changes the counter on every tap anyway.
+- Which parts are really needed (all 6 frequencies? both A and B blocks? the B block's length?) – to be
+  narrowed down with `only <MHz>`, `ams` / `bms`.
 - Meaning of byte 12.
 - Frequency order within a round, and whether 2407 / 2445 / 2475 (or the even ones) are real
   carriers or nRF24 images: to be measured with the nRF52840 (`survey`, a different receiver

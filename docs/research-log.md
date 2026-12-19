@@ -510,3 +510,208 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
      Check K = 56 / 7C with ID 5F29 and byte 12 F4.
   4. `survey 60` while holding a button repeatedly at ~30 cm, then at ~3 m (frequency-pair question).
   Save the console logs; `capture_frames.py` can be extended to read the `rx` lines into the test data.
+- **2026-12-19: Board A (Pro Micro nRF52840, device id ) arrived – bootloader check and self
+  test PASSED.** USB ID 239a:00b3 "nice!nano", drive NICENANO, `INFO_UF2.TXT`: UF2 Bootloader 0.6.0,
+  Model nice!nano, Board-ID nRF52840-nicenano, **SoftDevice S140 version 6.1.1** (→ our builds fit, app at
+  0x26000). Self-test sketch flashed by copying the UF2 (board re-enumerates as 239a:8029 "Feather nRF52840
+  Express", our board definition). Report: part 52840 variant AAD0, 1024 KB / 256 KB; vector table 0x00026000,
+  SCB->VTOR 0 (MBR forwards); bootloader version register 0x600; SoftDevice magic ok, id 0x008C (= 140),
+  fwid 0x00B6, version 6001001, size 0x26000, **enabled 0**; USB echo ok; TIMER4 999–1000 interrupts/s; LED
+  blinks; UART loopback with a wire 006→008: every ping returned (got +5 per 5 s). → toolchain, start address
+  and interrupt forwarding (USBD, UARTE0, TIMER4) proven. Note: on this clone 006/008 are only labelled on the
+  component side (top two pins of the left row, USB up).
+- **2026-12-19: Radio firmware on board A; first receive test: NOTHING received.** Flashing: the 1200-baud
+  touch did not bring up the UF2 drive (the Adafruit core's touch starts the serial DFU mode instead), so
+  `pio run -t upload` (adafruit-nrfutil serial DFU) was used: "Device programmed". Status ok (ID 2EA5, 6
+  frequencies with K 56/56/7C/7C/9A/9A, pre 8, rx on 2404 MHz). 2-minute listen on 2404 MHz
+  (`logs/nrf52-rx-261219-184957.log`) while the user tapped G2 ON, +, −, G2 OFF and held + on remote 1 at
+  30–100 cm: **rxstat syncs 0 valid 0** – not even the 40-chip SFD sync matched once. Suspects: (1) the RX
+  address bit/byte order (host-emulated only, see review point 5); (2) the BLE 1M receiver may need an
+  alternating 8-bit preamble right before the address (before our sync there are the last chips of
+  symbol 0, `…D9`, not 0xAA/0x55); (3) an RX mechanics bug (events/polling). Next: separate these (see
+  conversation plan: A→B loopback with a fake ID, diagnostic receive variants).
+- **2026-12-19: Receive diagnostic for board A (tool, not yet a result).** Firmware: new commands `rxcfg`
+  (radio mode BLE 1M / nRF 1M, sync on the SFD or on the preamble, 4 sync bit/byte orders = 16 variants),
+  `rxraw` (168 raw bytes after each sync match to USB) and `rxstat clear`; the board's own decoder is used only
+  with the SFD sync, sending still forces BLE 1M. PC tool `tools/rx_diag.py`: `listen` (live frames, board-decoded
+  and PC-decoded from the raw bytes, plus counters every 3 s), `scan` (all 16 variants, 5 s each, table and
+  best variant), `selftest` (PC decoder: 60/60 simulated packets with 0–24 chip errors, both syncs, both payload
+  bit orders; 0 false frames from 30 noise packets). Flashed with nrfutil ("Device programmed"); the board answers
+  `rxcfg`/`rxstat clear`. All PC tests pass. Waiting for the user's scan with remote 1.
+- **2026-12-19: Receive scan with remote 1: 0 sync matches in all 16 variants** (ble/nrf × sfd/pre × 4 sync
+  bit/byte orders, 5 s each, ON held repeatedly at 30–100 cm, 2404 MHz). Code review of the RX path found no
+  bug (address registers, shorts, polling every 1 ms, nothing restarts the receiver).
+- **2026-12-19: Receive path PROVEN with ordinary BLE advertising.** New command `bletest` (access address
+  8E89BED6, 24-bit CRC, whitening): 30 s on channels 37/38/39 → **365 / 554 / 474 packets with correct CRC**
+  from >10 devices, −43 … −92 dBm. So radio, antenna, DMA/polling and the LSB-first address-register mapping
+  (BLE convention BASE0 = 0x89BED600 / PREFIX0 = 0x8E = our `addressRegs` formula) work. The zero result is
+  therefore about the remote's signal: not picked up at all (unlikely: the nRF24 heard it at 1M with the address
+  `C0EF5CD9C0`), inverted chip polarity on the nRF52 (not covered by the 16 variants), or the nRF52
+  correlator needing a real 8-bit alternating preamble before the address – **the remote's fixed frame start
+  (8× symbol 0, SFD, PHR, 383 chips) contains no `10101010`/`01010101` run at all**, neither normal nor inverted.
+- **2026-12-19: More receive diagnostics.** `rxcfg … inv` (sync on the inverted chips, data inverted back; raw
+  lines carry `inv`), `rssi` (level sweep 2400–2480 MHz) and `bursts` (RSSI sampled back to back ~0.9 M/s on one
+  frequency, burst start/length/level). `rx_diag.py`: `scan` now 32 variants (norm/inv) at 4 s, new `bursts`
+  (10 s without / 10 s with remote; counts ~1.34 ms bursts on the 8.16 ms grid; synthetic check: 80/80 remote
+  bursts found among 300 random ones, 2 false grid hits in 400 random bursts), `level`, `ble`. A dry run of
+  `level` without any press showed "rises" at 4 remote frequencies → the bursty background (Wi-Fi channel 1/11,
+  BLE) makes 3-s level comparisons useless; `bursts` is the reliable test. Background at 2402–2404 MHz is loud
+  (max −39 … −47 dBm, BLE channel 37 next door). **Background transmitter on 2407 MHz: 680 µs bursts exactly
+  every 5.000 ms at ≈ −63 dBm with nobody pressing** (unknown device; not the remote: wrong length and rhythm).
+- **2026-12-19: Board A DOES pick up the remote (bursts test, 2407 MHz, ON held repeatedly at 30–100 cm).**
+  `logs/rxdiag-261219-191319.log`: without remote 1978 bursts ≥ −75 dBm, 7 of ~1.34 ms length, 0 on a grid;
+  with remote 1281 bursts, **968 of 1250–1450 µs**, level typically −45 … −37 dBm, max −32 dBm. Burst length
+  very constant **1356–1362 µs** (median 1359). → antenna, frequency and signal level are fine; the zero sync
+  result is a sync/demodulation problem. **Timing discrepancy (open):** consecutive remote bursts on 2407 MHz are
+  spaced **≈ 8003 µs (4×) then ≈ 7934 µs**, sometimes ≈ 8255 µs (mean ≈ 7.99 ms), not the 8.160 ms round period
+  fitted from the nRF24/ESP32 timestamps; 6 slots × 1.36 ms would not even fit into 8.0 ms. Either one of the two
+  time bases is off by ~2 % (nRF52: CPU cycle counter on the 64 MHz HFXO clock; ESP32 scanner: micros()), or the
+  round does not visit all 6 frequencies equally, or the energy seen on 2407 includes neighbouring 2404 slots
+  (33 bursts of ~2.5 ms = two merged slots?). To check before relying on the TX timing: measure the cycle
+  counter against an independent clock, and run `bursts` on 2404/2442/2475.
+- **2026-12-19: Scan with 32 variants (incl. inverted polarity), 2404 MHz, ON held: 0 sync matches in all.**
+  With the bursts result (signal present, −45 … −32 dBm) polarity and bit/byte order are ruled out as the
+  only cause. Main suspect: the nRF52 receiver does not acquire this signal (no 8-bit alternating preamble in the
+  remote's frame; possibly also the remote's deviation/rate).
+- **2026-12-19: Next diagnostic: short 2-byte syncs (promiscuous) on board A.** Firmware `rxcfg sync HEX`
+  (2–5 bytes, time order; status/raw show `x<HEX>`). `rx_diag.py chips`: 8 settings (ble/nrf × syncs C0EF,
+  3F10, 5CD9 from the remote's symbol 0, and 00AA for pure noise triggering), 4 s each without and with the
+  remote; counts sync rate and the remote's 32-chip symbol words (≤ 2 errors) in the raw packets in 4 readings.
+  PC check: 40/40 symbol words in a simulated packet, 0 in noise. Dry run without remote: noise triggers
+  5–8/s (C0EF/3F10/5CD9) and 50–64/s (00AA), 0 symbol words → the nRF52 matches short addresses on noise
+  (like the nRF24 promiscuous trick).
+- **2026-12-19: Short-sync (promiscuous) test with remote 1 on 2404 MHz: the nRF52 does NOT demodulate the
+  remote.** `logs/rxdiag-261219-192251.log`, `rx_diag.py chips`, 8 settings × 4 s without / with ON held:
+  noise trigger rates unchanged (C0EF/3F10/5CD9 4–10/s, 00AA 50–59/s), **0 of 133 raw packets with the
+  remote's 32-chip words** (also 0 in 4 readings: inverted, bit-reversed), although `C0EF` alone occurs 8× per
+  frame in the preamble. RSSI at the trigger: median −97 dBm in both phases; only 5 of 118 triggers during
+  pressing were strong (> −70 dBm), none containing remote data (closest 32-chip word ≥ 4 chip errors; some
+  show long 1-runs). I.e. while the remote sends (−45 … −32 dBm, proven by `bursts`) the receiver practically
+  never triggers and never outputs its chips. Interpretation (likely, not proven): the nRF52 RADIO
+  (BLE 1M and Nordic 1M alike) acquires a packet only after a real alternating preamble, which the remote's
+  frame never contains; the nRF24L01+ does not need one (it matched the remote's symbols directly).
+  Sending is not affected by this (our frames carry the 8-bit hardware preamble; the lamp receives the
+  remote without one). Tool fix: `scan`/`chips` now drop leftover lines of the previous setting (the first
+  row of phase 2 had counted lines from the wait).
+  Options: (a) keep the nRF24L01+ as the receiver in the box (it hears the remote; ESP32-S3 + nRF24 for RX,
+  nRF52840 for TX); (b) no receive function (state only from our own commands); (c) definitive check with
+  board B (A sends the frame with the sync only after non-alternating chips, B listens) – would need the
+  second board unpacked.
+- **2026-12-19: Assumptions checked against Nordic's documentation** (nRF52840 Product Specification v1.1,
+  4413_417, chapter 6.20 RADIO; the v1.8 PDF on DevZone could not be downloaded; plus Nordic DevZone threads).
+  - Address on air LSB first, ENDIAN does not apply to it — **confirmed**: "The ADDRESS fields are always
+    transmitted and received least significant bit first on air." ENDIAN only for "S0, LENGTH, S1 and PAYLOAD".
+    Base address "truncated from the least significant byte if the BALEN is less than 4". → `addressRegs` correct
+    (also shown in practice by `bletest`).
+  - Preamble — **confirmed**: "The PREAMBLE is one byte for MODE = Ble_1Mbit as well as all Nordic proprietary
+    operating modes …", 0xAA if the first address bit is 0, else 0x55; PCNF0.PLEN = 8bit/16bit/32bitZero (802.15.4)
+    /LongRange, no "none" option. Receiving: "the RADIO will be listening and possibly receiving undefined data …
+    from START and until a packet with valid preamble (P) is received." → the receiver waits for a preamble; how
+    strictly it checks it is **not documented**. So "needs an alternating preamble" is supported by the spec but
+    not proven. DevZone (74125): matching the preamble as the address to sniff unknown access addresses on the nRF52
+    gave random bytes; Nordic: "No, I don't think that's possible. It needs to be known beforehand." DevZone
+    (72524): reception needs an address match; the internal blocks cannot be bypassed (no raw demodulator bits).
+  - Modulation — **confirmed**: fDELTA ±170 kHz (Nrf 1 Mbps) and **±250 kHz (BLE 1 Mbps)**; the remote (O-QPSK half-sine
+    at 1 Mchip/s ≙ MSK, h = 0.5) → ±250 kHz, so Ble_1Mbit is the right TX mode. MODE values 0/1/3/4/5/6/15.
+  - 802.15.4 mode — **confirmed unusable for the remote**: "Chip rate in IEEE 802.15.4 mode 2000 kchip/s", 32-bit zero
+    preamble, SFD detection in hardware.
+  - Level — **confirmed not the problem**: sensitivity −95 dBm (BLE 1M), max input 0 dBm; the remote arrives at −45 … −32.
+  - Not documented: tolerated carrier frequency offset and data-rate error of the receiver. The clock requirement
+    (HFXO ±60 ppm proprietary, ±40 ppm BLE) suggests it is built for small errors; the remote's carrier offset and chip
+    rate are unknown → **second open cause besides the preamble**.
+  - Correction to my earlier statement: the nRF24L01+ also sends and nominally expects a preamble; it matched the
+    remote's symbols in practice anyway. So "the nRF24 doesn't need one" is an observation, not a datasheet fact.
+- **2026-12-19: Decision (user): receiving stays with the nRF24L01+.** The box becomes ESP32-S3 + nRF24L01+
+  (receive: presses of the real remotes) + nRF52840 (send). The nRF52840 only sends.
+- **2026-12-19: Send test tool `tools/send_test.py`** (interactive or one command): `on`/`off` = buttons
+  "G2 ON"/"G2 OFF" (codes 05/14, group 2; other groups `on 3`), `mainon`/`mainoff` = big ON/OFF (01/09) with group
+  2 selected, `code XX [G]`, `seq`, `skip N`, `!<board command>`. Sets the counter before each tap: one above the
+  highest known (real remote in the logs: D2 from 2026-12-18; or the last send test, kept in
+  `logs/send_test_state.json`). Caveat: the real remote was pressed many times since without any recording, so its
+  current counter is unknown; if the lamp checks counters, use `skip 64` steps. Checked without sending: status,
+  counter D3, parsing of the "ok sent" line. Nothing sent yet.
+- **2026-12-19: 🎉 SENDING WORKS – the lamp reacts to the nRF52840.** `tools/send_test.py`, log
+  `logs/send-261219-193522.log`: 14 taps "G2 OFF" (14) / "G2 ON" (05), group 2, remote 1 (2EA5), counters D3–E0
+  (no `skip` needed), each `ok sent … A 17 rounds 102 frames 146 ms B 70 rounds 420 frames 602 ms` on the 6
+  default frequencies at +8 dBm; the user reports the lamp reacts. → frame format, chip coding, band-dependent
+  byte 11, CRC and the BLE-1M transmit method are confirmed by the lamp itself. The counter D3 was only one above
+  the last recorded value (D2, 2026-12-18) although the real remote had been pressed often since → the lamp
+  apparently does not demand a counter above the real remote's (not proven). Round with the nRF52 ≈ 8.6 ms
+  (remote ≈ 8.0–8.16 ms) – evidently tolerated.
+- **2026-12-19: Counter check by the user:** lamp switched OFF with the real remote, then ON with
+  `send_test.py` → works. The real remote's counter was almost certainly past our D3–E0 (pressed many times that
+  day, unrecorded) → the lamp evidently does **not** require a counter above the remote's latest one (strong
+  indication, not proven: the remote's exact counter is unknown). Possible repeat filter for equal consecutive
+  counters is irrelevant for us (+1 per tap). Note: `send_test.py` does not listen – the nRF52840 cannot hear the
+  remote and the nRF24 was not connected; its counter comes only from the logs and its own sends.
+- **2026-12-19: Decision (user): no pairing of the box.** Every lamp stays paired with its own remote; the box
+  **learns a remote by listening** (nRF24) and then sends as that remote (its ID bytes 5–6 and byte 12).
+  Lamp 1 ↔ remote 1 (2EA5/F8), lamp 2 ↔ remote 2 (5F29/F4). Consequences: no pairing/hold-for-pairing feature;
+  the nRF52840 needs the remote ID + byte 12 per send command; the ESP32 needs a "learn remote" mode that reads
+  ID (bytes 5–6) and byte 12 of an unknown remote (nRF24: anchor on the constant header `0B 29` → window bytes
+  5–8; anchor on the learned ID → bytes 7–10; anchor on a known code, e.g. ON tap `01 01` → bytes 11–14 incl.
+  byte 12 and the CRC as a check).
+- **2026-12-19: Implementation of the learn-by-listening design (not yet tested on hardware).**
+  - *nRF52840 transmitter* (flashed to board A): `send B9 [G [ID [B12]]]` sends as any remote; new
+    `hold B9 G MS [ID [B12]]` copies the real hold (b9 = code ~0.3 s, then code|80 until 2.5 s, then code|C0,
+    new counter per stage, then a B part with the last stage); receiving is **off by default** (`rx off` in
+    status). Checked on the board: status and error answers OK; no frame sent since the change.
+  - *ESP32 receiver* (`firmware/esphome/nrf24_esp.h`, `lumaro_rx.h`): nRF24 on SPI2 (CE 9, CSN 10, MOSI 11,
+    SCK 12, MISO 13), 1 Mbit/s, CRC off, 32-byte payload, a FreeRTOS task reads the FIFO. Pipe addresses =
+    40-chip anchors on each learned remote ID (bytes 5–6), 2 pipes, rotated every 250 ms when more than 2 remotes
+    are known. A press counts after 2 equal decoded windows per (ID, counter); our own sends are filtered as echo.
+  - *Learn mode* (3 steps): anchor on header `0B 29` → read ID; anchor on ID → group + code; anchor on code →
+    byte 12, checked with the CRC low byte. Vote tables against wrong matches; 60 s timeout.
+  - *ESPHome*: 4 lamp slots (light, learn / forget / resync buttons, learned-ID text sensor), slots and
+    estimates kept in flash across restarts; slot 1 preset to remote 1 (2EA5/F8, group 2). YAML generated by
+    `gen_yaml.py`; compiles (RAM 31.8 %, flash 11.3 %).
+  - *Tests on the PC*: decoder equals the Python decoder on 4000/4000 recorded nRF24 packets; emulated
+    end-to-end tests (reception, echo, unknown remote, hold, bit errors, 4-remote rotation, learning, timeout)
+    all pass (`tools/check_frame.py`).
+- **2026-12-19: Blue LED blinks ~1 Hz on board A while on USB, transmitter idle.** Firmware ruled out: `status`
+  answers with the transmitter firmware (`rx off`), which drives the LED (P0.15) only during a send, and the Adafruit
+  core drives no LED on its own (its variant's LEDs are P1.15/P1.10). Most likely the charge-status LED of the
+  charger IC, which blinks with USB power and no battery on B+/RAW. Expected to stay dark when powered from the
+  ESP32's 3V3 via RAW (no USB voltage → charger inactive); to be confirmed after wiring.
+- **2026-12-19: First test of the whole box (ESP32 + nRF24 rx + nRF52840 tx over UART, nRF52840 powered via
+  RAW from the ESP32's 3V3).** ESPHome flashed over USB; HA connected; the nRF52840 answers over UART.
+  - Sending from HA: 40 taps + 1 hold (seq D3–F9; OFF/ON, G2 ON/OFF, colder, CDL, WW, 10/20/50/75 %, brightness +
+    hold 2 s), each answered `ok`. Lamp reaction still to be confirmed by the user.
+  - Receiving with the nRF24 on the ESP32: **every one of our own frames was heard** (marked as echo within
+    ~15–25 ms of the `ok`), and **7 presses of the real remote 1** were decoded (brightness + / − incl. one hold
+    stage, ID 2EA5, counters AB–B1). → the ESP32 receive path works on the hardware.
+  - The real remote's counter was at AB–B1 while we had sent up to F9 → the remote keeps its own counter;
+    whether the lamp still reacts to the remote after our higher counters is to be confirmed.
+  - The remote's presses carried **group 0** (byte 8 = no group selected), so the box applied them to no lamp
+    ("no lamp changed"). Open: what the lamp does with brightness ± when no group is selected, and when the
+    remote's selection falls back to 0.
+- **2026-12-19: HA test by the user: on/off, brightness and colour-temperature sliders work; remote presses are
+  recognised.** Bug: after setting 100 % in HA, brightness − or the 75 %/50 % buttons on the remote dimmed the lamp,
+  but the HA slider stayed at 100 %. Cause: the remote sent byte 8 = 00 (no group selected since no group button was
+  pressed), and the box applied only presses with group 1–4. The lamp itself does follow group-0 presses → **group 0
+  acts on all groups**. Fix: `apply_press_mask()` in `lumaro.h` applies group-0 presses (ON/OFF, brightness, presets,
+  colour) to every slot learned from that remote; group buttons still name their own group. Tests extended; ESP32
+  flashed over USB.
+- **2026-12-19: Slider accuracy (user).** After the group-0 fix the slider follows the remote, but inaccurately:
+  it never went below 10 %, and holds were off. New lamp facts (user): from the **10 % preset only one − tap** is left
+  to the lowest level; holding +/−/warmer/colder **fades smoothly from the first moment**, whole brightness range
+  ≈ 5 s, whole colour range ≈ 5–6 s (15 brightness / 20 colour taps as known since 2026-12-18). Changes:
+  - Brightness scale: step 0 = lowest level (shown as 1 %), 10 % preset = step 1, 20/50/75 % presets = steps
+    3/7/11 (assumed linear, to be counted), 100 % = step 15; HA % piecewise linear through the presets.
+  - Holds by time: the receiver (`lumaro_rx.h`) follows one press across its stages and reports a **hold end**
+    with the held time (first frame → last frame − 650 ms B tail) once no frame came for 300 ms. The box adds
+    `round(time × 15 / 5000 ms)` brightness or `round(time × 20 / 5500 ms)` colour steps (minus the first stage's
+    tap). Held stage frames themselves change nothing any more (was: 3 steps per stage). Our own holds
+    (`ok held … hold N ms`) use the same rule.
+  - Tests extended (hold end incl. echo and short hold, scale, timed holds); all pass; ESP32 flashed.
+- **2026-12-19: Regressions after the scale/hold change, found with the ESP32 log, fixed.**
+  - *Hold-end flood:* one remote hold gave dozens of "held 0.3 s" ends. Cause: packets are time-stamped in the
+    radio task (core 0) and can be a few ms newer than the main loop's `millis()`; `now − last` in unsigned
+    arithmetic wrapped and looked like "released". Fix: signed time differences, `now` taken after the packets,
+    and a non-matching frame starts a new press only after a second equal frame. Regression tests added.
+  - *Slider stuck at 10 %, box sends "−" after every remote "+":* the YAML set the model with a positional list
+    `lumaro::Params{15, 10, 20, 5, 14, 3}`; after the new fields were added, the values landed in the wrong fields
+    (10 % preset = step 20, 75 % preset = step 3, lowest level shown as 10 %). The scale was no longer monotonic,
+    so step → HA value → step changed the step and the planner "corrected" each remote press. Fix: fields set by
+    name from substitutions, `params_ok()` check (falls back to the defaults), round-trip test for every step.
+  - HA "Brightness ± (hold 2 s)" buttons were aimed at lamp 2 ("Target lamp" select) → nothing sent; not a bug.

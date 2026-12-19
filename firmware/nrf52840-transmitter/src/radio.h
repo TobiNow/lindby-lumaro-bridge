@@ -34,12 +34,46 @@ void setPower(int8_t dbm);
 // rest as payload. Stops receiving first; call rxStart() again afterwards if wanted.
 BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs);
 
-// Receiving: syncs on the frame's SFD and stores the lumaro::RX_BYTES bytes after it.
+// Receiving: syncs on a 40-chip pattern (normally the frame's SFD) and stores the bytes after it.
+constexpr int RX_MAX_BYTES = 168;          // bytes stored after the sync (frame after the SFD: 131)
+struct RxConfig {
+  bool nrfMode;      // false: Ble_1Mbit (h = 0.5, normal), true: Nrf_1Mbit (nRF24-compatible receiver)
+  uint8_t order;     // diagnostics: 0 = documented bit order; 1 = each sync byte bit-reversed,
+                     //              2 = sync bytes in reverse order, 3 = both
+  uint8_t sync[5];   // the 40 sync chips in time order, MSB first
+  int len;           // bytes to store after the sync (1..RX_MAX_BYTES)
+  uint8_t syncLen;   // sync bytes used, 2..5 (diagnostics: short syncs also trigger on noise)
+};
+void rxConfigure(const RxConfig &c);       // applied at the next rxStart()
 void rxStart(uint16_t mhz);
 void rxStop();
 bool rxActive();
 uint16_t rxFreq();
-// true if a packet arrived since the last call; copies it and its RSSI (dBm)
-bool rxPoll(uint8_t out[lumaro::RX_BYTES], int &rssiDbm);
+// true if a packet arrived since the last call; copies its len bytes and its RSSI (dBm)
+bool rxPoll(uint8_t out[RX_MAX_BYTES], int &rssiDbm);
+
+// ---- receive-path diagnostics (both stop receiving; call rxStart() again afterwards) ----
+// Signal level: one pass over the frequencies, dwellUs each (RX state, RSSI sampled continuously,
+// independent of any sync pattern). Per frequency: max dBm, sum and count of samples, samples >= hotDbm.
+struct RssiStat { uint16_t mhz; int maxDbm; int32_t sum; uint32_t n; uint32_t hot; };
+void rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm);
+
+// Energy bursts on one frequency: RSSI sampled back to back for ms milliseconds; a burst starts at a
+// sample >= thrDbm and ends 30 us after the last such sample. Times from the CPU cycle counter.
+struct Burst { uint32_t startUs; uint16_t lenUs; int8_t maxDbm; };
+constexpr int MAX_BURSTS = 3000;
+int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32_t &samples);
+
+// Standard BLE advertising receiver (access address 8E89BED6, 24-bit CRC, whitening) on channel
+// 37/38/39 for ms milliseconds: proves the receive mechanics with packets of known format.
+struct BleStats {
+  uint32_t ok, crcErr;
+  int rssiMax;
+  uint8_t nAddr;
+  uint8_t addr[8][6];     // distinct advertiser addresses (first 8), as sent (little endian)
+  int8_t rssi[8];
+  uint8_t type[8];        // PDU type (low 4 bits of the header)
+};
+BleStats bleTest(uint8_t channel, uint32_t ms);
 
 }  // namespace radio

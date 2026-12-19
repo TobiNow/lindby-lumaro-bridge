@@ -1,5 +1,6 @@
 // Helpers for lumaro-bridge.yaml (no ESPHome ids here, so everything can be tested on a PC):
-//  - parse the nRF52840's answer lines
+//  - parse the nRF52840's answer lines ("ok sent ...", "ok held ...") and simulated "rx ..." lines
+//  - lamp slots: a slot = one lamp (group) = a learned remote (ID + byte 12) and its group
 //  - a model of each lamp group (on/off, brightness step, colour step) that follows every button
 //    press (ours and the original remote's)
 //  - a planner that picks the next button press to bring a group from its estimated state to the
@@ -13,6 +14,7 @@
 //  - ED (easy dim) dims to a low level; lock locks the remote; M ON/OFF = memory function
 #pragma once
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -36,15 +38,39 @@ struct Frame {
   int seq = 0, group = 0, code = 0, b10 = 0, rssi = 0;
 };
 
-// "rx id 2EA5 seq 79 group 2 code 05 b10 05 b12 F8 rssi -61"  (heard from an original remote)
+// "rx id 2EA5 seq 79 group 2 code 05 ..."  (a press of an original remote; the rest is ignored)
 inline bool parse_rx(const std::string &l, Frame &f) {
-  return sscanf(l.c_str(), "rx id %7s seq %x group %d code %x b10 %x b12 %*x rssi %d", f.id, &f.seq,
-                &f.group, &f.code, &f.b10, &f.rssi) == 6;
+  f.b10 = f.rssi = 0;
+  return sscanf(l.c_str(), "rx id %7s seq %x group %d code %x", f.id, &f.seq, &f.group, &f.code) == 4;
 }
 
-// "ok sent seq 7A group 2 code 14 ..."  (our own transmission is done)
+// "ok sent seq 7A group 2 code 14 id 2EA5 b12 F8 ..."  (our own tap is done; older firmware: no id)
 inline bool parse_sent(const std::string &l, Frame &f) {
-  return sscanf(l.c_str(), "ok sent seq %x group %d code %x", &f.seq, &f.group, &f.code) == 3;
+  f.id[0] = 0;
+  int n = sscanf(l.c_str(), "ok sent seq %x group %d code %x id %7s", &f.seq, &f.group, &f.code, f.id);
+  if (n == 4 && strlen(f.id) != 4) f.id[0] = 0;
+  return n >= 3;
+}
+
+// "ok held seq D3-D5 group 2 code 11 id 2EA5 b12 F8  hold 3000 ms ..."  (our own hold is done:
+// one counter per stage); hold_ms = the held time, 0 if the line has none
+inline bool parse_held(const std::string &l, Frame &f, int &last_seq, int *hold_ms = nullptr) {
+  f.id[0] = 0;
+  int n = sscanf(l.c_str(), "ok held seq %x-%x group %d code %x id %7s", &f.seq, &last_seq, &f.group, &f.code, f.id);
+  if (n == 5 && strlen(f.id) != 4) f.id[0] = 0;
+  if (hold_ms) {
+    *hold_ms = 0;
+    const char *h = strstr(l.c_str(), " hold ");
+    if (!h || sscanf(h, " hold %d ms", hold_ms) != 1) *hold_ms = 0;
+  }
+  return n >= 4;
+}
+
+inline int parse_id(const char *s) {          // "2EA5" -> 0x2EA5, -1 if not 4 hex digits
+  if (!s || strlen(s) != 4) return -1;
+  char *end;
+  long v = strtol(s, &end, 16);
+  return *end ? -1 : (int) v;
 }
 
 // 8-bit counter that wraps: is a newer than b?
@@ -86,12 +112,18 @@ inline int group_effect(int code, int group, bool &on) {
 
 // ---------------------------------------------------------------- lamp model
 struct Params {
-  int bri_steps = 15;      // brightness steps from the lowest to the highest level
-  int bri_min_pct = 10;    // lowest level in % (the 10 % preset)
+  int bri_steps = 15;      // brightness taps from the highest level down to the lowest (levels 0..15)
+  int bri_min_pct = 1;     // the lowest level as shown in HA (it is below the 10 % preset)
+  // preset positions on the 0..15 scale: 10 % is one tap above the lowest level (user, 2026-12-19);
+  // 20/50/75 % assume the presets are linear between 10 % and 100 % (not counted yet)
+  int bri_p10 = 1, bri_p20 = 3, bri_p50 = 7, bri_p75 = 11;
   int ct_steps = 20;       // colour steps from warmest (0) to coldest (ct_steps)
   int ct_cw = 5;           // CW preset position (~25 % towards cold)
   int ct_dl = 14;          // DL preset position (estimate: "bluer")
-  int hold_steps = 3;      // steps assumed per hold stage of +/-/warmer/colder (estimate)
+  // holding +/- or warmer/colder fades smoothly from the first moment; the whole range takes
+  // (user, 2026-12-19) ~5 s for brightness and 5-6 s for colour
+  int bri_full_ms = 5000;
+  int ct_full_ms = 5500;
 };
 
 struct GroupState {        // plain data, stored across restarts
@@ -112,19 +144,50 @@ inline Groups power_on_state(const Params &p) {
 
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-inline float bri_pct(const Params &p, int step) {
-  return p.bri_min_pct + step * (100.0f - p.bri_min_pct) / p.bri_steps;
+// sanity check of a configured model: presets strictly increasing inside the scale, so that
+// step -> % -> step gives the same step again (the light entity relies on that)
+inline bool params_ok(const Params &p) {
+  return p.bri_steps >= 5 && p.bri_steps <= 100 && p.bri_min_pct >= 0 && p.bri_min_pct < 10 && 0 < p.bri_p10 &&
+         p.bri_p10 < p.bri_p20 && p.bri_p20 < p.bri_p50 && p.bri_p50 < p.bri_p75 && p.bri_p75 < p.bri_steps &&
+         p.ct_steps >= 2 && p.ct_steps <= 100 && p.ct_cw >= 0 && p.ct_cw <= p.ct_steps && p.ct_dl >= 0 &&
+         p.ct_dl <= p.ct_steps && p.bri_full_ms >= 500 && p.ct_full_ms >= 500;
 }
+
+// step -> % shown in HA: piecewise linear through the presets, so a preset shows its own value
+inline float bri_pct(const Params &p, int step) {
+  const int st[6] = {0, p.bri_p10, p.bri_p20, p.bri_p50, p.bri_p75, p.bri_steps};
+  const float pc[6] = {(float) p.bri_min_pct, 10, 20, 50, 75, 100};
+  step = clampi(step, 0, p.bri_steps);
+  for (int i = 1; i < 6; i++)
+    if (step <= st[i]) return st[i] == st[i - 1] ? pc[i] : pc[i - 1] + (pc[i] - pc[i - 1]) * (step - st[i - 1]) / (st[i] - st[i - 1]);
+  return 100;
+}
+// % -> nearest step
 inline int bri_step(const Params &p, float pct) {
-  float s = (pct - p.bri_min_pct) * p.bri_steps / (100.0f - p.bri_min_pct);
-  return clampi((int)(s + (s >= 0 ? 0.5f : -0.5f)), 0, p.bri_steps);
+  int best = 0;
+  for (int s = 1; s <= p.bri_steps; s++)
+    if (fabsf(bri_pct(p, s) - pct) < fabsf(bri_pct(p, best) - pct)) best = s;
+  return best;
 }
 
 struct Preset { int code; int step; };
 inline int bri_presets(const Params &p, Preset out[4]) {
-  const int codes[4] = {B10, B20, B50, B75}, pcts[4] = {10, 20, 50, 75};
-  for (int i = 0; i < 4; i++) out[i] = {codes[i], bri_step(p, pcts[i])};
+  out[0] = {B10, p.bri_p10};
+  out[1] = {B20, p.bri_p20};
+  out[2] = {B50, p.bri_p50};
+  out[3] = {B75, p.bri_p75};
   return 4;
+}
+
+// steps a hold of `ms` fades (including the first one, which the hold's first stage already
+// applied as a tap); 0 for buttons that don't fade
+inline int hold_steps(const Params &p, int base, int ms) {
+  int steps, full;
+  if (base == PLUS || base == MINUS) steps = p.bri_steps, full = p.bri_full_ms;
+  else if (base == WARMER || base == COLDER) steps = p.ct_steps, full = p.ct_full_ms;
+  else return 0;
+  int n = (int)((float) ms * steps / full + 0.5f);
+  return n < 1 ? 1 : n;
 }
 
 // Applies one button press (code incl. hold flags) to the model. Returns the group whose
@@ -139,9 +202,10 @@ inline int apply(Groups &s, const Params &p, int code, int group) {
   if (group < 1 || group > 4) return 0;          // no group selected: target unknown
   GroupState &st = s.g[group];
   int base = code & 0x3F;
-  bool held = code & 0xC0;
-  int n = held ? p.hold_steps : 1;
-  if (held && base != PLUS && base != MINUS && base != WARMER && base != COLDER) return 0;
+  // held stages change nothing here: the fade is applied at the release, by its duration
+  // (apply_hold_mask); the hold's first stage has no flags and counts as one tap
+  if (code & 0xC0) return 0;
+  const int n = 1;
   Preset pr[4];
   bri_presets(p, pr);
   switch (base) {
@@ -161,6 +225,47 @@ inline int apply(Groups &s, const Params &p, int code, int group) {
     default: return 0;
   }
   return group;
+}
+
+// ---------------------------------------------------------------- lamp slots
+// A slot is one lamp (or lamp group): the remote it is paired with (ID + byte 12) and the group
+// on that remote. Index 1-4 (0 unused). Learned from the lamp's own remote (learn mode).
+constexpr int SLOTS = 4;
+struct Slot {              // plain data, stored across restarts
+  uint8_t used;
+  uint8_t id[2];
+  uint8_t b12;
+  uint8_t group;           // 1-4
+  uint8_t seq;             // last counter sent / heard for this remote
+};
+struct Slots {
+  Slot s[SLOTS + 1];
+};
+
+inline uint16_t slot_id(const Slot &s) { return (uint16_t)(s.id[0] << 8 | s.id[1]); }
+
+// slot of remote `id` and group `group`, 0 if none
+inline int find_slot(const Slots &sl, uint16_t id, int group) {
+  for (int i = 1; i <= SLOTS; i++)
+    if (sl.s[i].used && slot_id(sl.s[i]) == id && sl.s[i].group == group) return i;
+  return 0;
+}
+
+// next counter for remote `id` (one above the highest one of all slots with that remote); stored in all of them
+inline uint8_t next_seq(Slots &sl, uint16_t id) {
+  int best = -1;
+  for (int i = 1; i <= SLOTS; i++)
+    if (sl.s[i].used && slot_id(sl.s[i]) == id && (best < 0 || seq_newer(sl.s[i].seq, best))) best = sl.s[i].seq;
+  uint8_t n = (uint8_t)((best < 0 ? 0 : best) + 1);
+  for (int i = 1; i <= SLOTS; i++)
+    if (sl.s[i].used && slot_id(sl.s[i]) == id) sl.s[i].seq = n;
+  return n;
+}
+
+// a counter heard from remote `id` (keep the newest)
+inline void heard_seq(Slots &sl, uint16_t id, int seq) {
+  for (int i = 1; i <= SLOTS; i++)
+    if (sl.s[i].used && slot_id(sl.s[i]) == id && seq_newer(seq, sl.s[i].seq)) sl.s[i].seq = seq;
 }
 
 // "force" = send absolute jump points even if the model thinks they aren't needed (resync)
@@ -236,13 +341,81 @@ using Wants = std::array<GroupState, 5>;
 using Forces = std::array<Force, 5>;
 
 // The bridge's state (one instance). Kept here and not in ESPHome globals because ESPHome
-// declares its globals before it includes this file.
+// declares its globals before it includes this file. Index 1-4 = slot (lamp), not group.
 struct Bridge {
   Params params;
-  Groups est = power_on_state(Params{});   // estimated lamp state (the YAML saves it in flash)
+  Slots slots{};                           // learned remotes (the YAML saves them in flash)
+  Groups est = power_on_state(Params{});   // estimated state per slot (the YAML saves it in flash)
   Wants want{};                            // what the light entities ask for
   Forces force{};                          // resync requests
 };
 inline Bridge bridge;
+
+// A press of remote `id` (heard or sent by us): code (incl. hold flags), group = byte 8.
+// Applies it to the slots it concerns; returns them as a bit mask (bit s = slot s, 1-4), 0 if none.
+// Group 0 (no group selected on the remote yet) acts on all groups: the lamp follows such presses
+// (seen 2026-12-19: brightness - with byte 8 = 00 dimmed lamp 1, group 2), so every slot of that
+// remote gets them. Group buttons (G1-G4 ON/OFF) always name their own group.
+inline int apply_press_mask(Bridge &b, uint16_t id, int code, int group) {
+  bool on;
+  int g = group_effect(code, group, on);
+  if (g) {
+    int s = find_slot(b.slots, id, g);
+    if (s) b.est.g[s].on = on;
+    return s ? 1 << s : 0;
+  }
+  bool all = group == 0;
+  if (all && !(code & 0xC0) && (code == ON || code == OFF)) {   // ON / OFF, no group selected
+    int mask = 0;
+    for (int s = 1; s <= SLOTS; s++)
+      if (b.slots.s[s].used && slot_id(b.slots.s[s]) == id) { b.est.g[s].on = code == ON; mask |= 1 << s; }
+    return mask;
+  }
+  int mask = 0;
+  for (int s = 1; s <= SLOTS; s++) {
+    if (!b.slots.s[s].used || slot_id(b.slots.s[s]) != id) continue;
+    if (!all && b.slots.s[s].group != group) continue;
+    Groups tmp;
+    tmp.g[1] = b.est.g[s];
+    if (!apply(tmp, b.params, code, 1)) continue;
+    b.est.g[s] = tmp.g[1];
+    mask |= 1 << s;
+  }
+  return mask;
+}
+
+// The end of a hold of +/-/warmer/colder (code without flags) that lasted `ms`: adds the steps
+// faded beyond the first one. Same slots as apply_press_mask. Returns the slots as a bit mask.
+inline int apply_hold_mask(Bridge &b, uint16_t id, int code, int group, int ms) {
+  int base = code & 0x3F;
+  int n = hold_steps(b.params, base, ms) - 1;
+  if (n <= 0 || group < 0 || group > 4) return 0;
+  const Params &p = b.params;
+  int mask = 0;
+  for (int s = 1; s <= SLOTS; s++) {
+    if (!b.slots.s[s].used || slot_id(b.slots.s[s]) != id) continue;
+    if (group != 0 && b.slots.s[s].group != group) continue;
+    GroupState &st = b.est.g[s];
+    switch (base) {
+      case PLUS: st.bri = clampi(st.bri + n, 0, p.bri_steps); break;
+      case MINUS: st.bri = clampi(st.bri - n, 0, p.bri_steps); break;
+      case WARMER: st.ct = clampi(st.ct - n, 0, p.ct_steps); break;
+      case COLDER: st.ct = clampi(st.ct + n, 0, p.ct_steps); break;
+    }
+    mask |= 1 << s;
+  }
+  return mask;
+}
+
+inline int lowest_slot(int mask) {
+  for (int s = 1; s <= SLOTS; s++)
+    if (mask & (1 << s)) return s;
+  return 0;
+}
+
+// As apply_press_mask, but returns only the lowest slot (1-4) or 0.
+inline int apply_press(Bridge &b, uint16_t id, int code, int group) {
+  return lowest_slot(apply_press_mask(b, id, code, group));
+}
 
 }  // namespace lumaro

@@ -5,18 +5,24 @@ Goal: control a **Lindby Lumaro** track-light system from Home Assistant by send
 CCT+RGB-31Key").
 
 ```
-Home Assistant --Wi-Fi--> ESP32-S3 (ESPHome) --UART--> nRF52840 ))) 2.4 GHz ))) lamp
+                                     ┌──UART──> nRF52840  ))) 2.4 GHz ))) lamp
+Home Assistant <──Wi-Fi──> ESP32-S3 (ESPHome)
+                                     └──SPI───< nRF24L01+ <))) original remote
 ```
+
+The nRF52840 sends as the lamp's own remote; the nRF24L01+ hears the original remotes, so Home
+Assistant follows presses on the remote and the box can learn a lamp's remote by listening.
 
 ## Status
 
 | Part | State |
 |---|---|
-| Protocol | fully decoded: 802.15.4-style DSSS at 1 Mchip/s, 6 frequencies, frame layout, checksum (band-dependent), CRC, all 31 button codes, transmit timing ([docs/protocol.md](docs/protocol.md)) |
-| nRF52840 transmitter + receiver | written and compiles, frame code tested on the PC against captured remote frames; waiting for the board ([firmware/nrf52840-transmitter](firmware/nrf52840-transmitter)); first flash: [self test](firmware/nrf52840-selftest) |
-| Lamp reacts | not yet. An earlier ESP32 Bluetooth transmitter sent correct frames, but far too few and only on even MHz |
-| ESPHome / Home Assistant | running on the ESP32-S3 and connected to Home Assistant: one light per group with brightness and colour-temperature sliders, the remote's other buttons, state sync from the original remote, manual correction. Tested with a simulated transmitter so far ([firmware/esphome](firmware/esphome)) |
-| Pairing a new remote ID | backlog |
+| Protocol | fully decoded: 802.15.4-style DSSS at 1 Mchip/s, 6 frequencies, frame layout, checksum (band-dependent), CRC, all 31 button codes, transmit timing, hold stages ([docs/protocol.md](docs/protocol.md)) |
+| Lamp reacts | **yes** (2026-12-19): on/off, groups, brightness and colour presets, steps and holds sent by the nRF52840 ([firmware/nrf52840-transmitter](firmware/nrf52840-transmitter)) |
+| Receiving the remote | nRF24L01+ on the ESP32-S3: every press of a learned remote, holds with their duration, our own frames as echo. The nRF52840 cannot receive the remote (tested in detail, see the research log) |
+| ESPHome / Home Assistant | working: 4 lamp slots with on/off, brightness and colour-temperature sliders, the remote's other buttons, state that follows the original remote, learning a remote by listening, manual correction ([firmware/esphome](firmware/esphome)) |
+| Pairing a new remote ID | not needed: the box learns the lamp's own remote by listening and sends as that remote |
+| Open | positions of the 20/50/75 % presets and of CW/DL on the step scales (estimated); which of the 6 frequencies the lamp really needs; the counter check of the lamp (it seems to accept any counter) |
 
 ## Hardware and wiring
 
@@ -25,13 +31,12 @@ Home Assistant --Wi-Fi--> ESP32-S3 (ESPHome) --UART--> nRF52840 ))) 2.4 GHz ))) 
 | Part | Notes |
 |---|---|
 | ESP32-S3 board | Wi-Fi + ESPHome. Used here: diymore ESP32-S3 N16R8; any ESP32 with Wi-Fi and a free UART works (adjust the pins) |
-| Pro Micro nRF52840 | the radio. nice!nano clone, also sold as "SuperMini nRF52840", with UF2 bootloader |
-| 4 jumper wires | female–female (Dupont) |
+| Pro Micro nRF52840 | the transmitter. nice!nano clone, also sold as "SuperMini nRF52840", with UF2 bootloader |
+| nRF24L01+ module | the receiver. Used here: nRF24L01+PA+LNA with external antenna, powered directly from 3V3 (no adapter board) |
+| 10–100 µF capacitor | optional, across the nRF24's VCC/GND |
+| 12 jumper wires | female–female (Dupont): 4 for the nRF52840, 8 for the nRF24 |
 | USB-C power supply + cable | 5 V, 1 A is plenty |
 | Box | optional |
-
-The nRF24L01+ module from the research is **not** needed for the bridge. It's only the test
-receiver ([tools/nrf24-scanner](tools/nrf24-scanner)).
 
 ### Connections
 
@@ -86,6 +91,22 @@ Li-ion cell, ~3.0–4.2 V), so the ESP32-S3's 3V3 pin can feed it directly. No s
 - Alternative: give the Pro Micro its own USB cable from the same power supply and leave the RAW
   wire out (GND stays connected).
 
+### nRF24L01+ (receiver)
+
+| nRF24 | ESP32-S3 | |
+|---|---|---|
+| VCC | 3V3 | directly, no adapter; shares the 3V3 pin with the Pro Micro's RAW |
+| GND | GND | |
+| CE | GPIO 9 | |
+| CSN | GPIO 10 | |
+| SCK | GPIO 12 | |
+| MOSI | GPIO 11 | |
+| MISO | GPIO 13 | |
+| IRQ | GPIO 14 | connected, not used yet |
+
+On the diymore board the 5 V pin is dead on USB power unless its IN-OUT jumper is closed; leave
+it open and use 3V3.
+
 ## Layout
 
 | Path | Content |
@@ -95,12 +116,14 @@ Li-ion cell, ~3.0–4.2 V), so the ESP32-S3's 3V3 pin can feed it directly. No s
 | [docs/research-log.md](docs/research-log.md) | the full reverse-engineering log with evidence |
 | [firmware/nrf52840-transmitter](firmware/nrf52840-transmitter) | PlatformIO firmware, serial console (USB and UART) |
 | [firmware/nrf52840-selftest](firmware/nrf52840-selftest) | first flash on a new board: LED, USB/UART echo, SoftDevice and interrupt check (no radio) |
-| [firmware/esphome](firmware/esphome) | ESPHome configuration for the ESP32-S3 (Wi-Fi, Home Assistant) |
+| [firmware/esphome](firmware/esphome) | ESPHome configuration for the ESP32-S3 (Wi-Fi, Home Assistant, nRF24 receiver, lamp slots and learning) |
 | [tools/lumaro_frame.py](tools/lumaro_frame.py) | Python reference of the frame encoding |
 | [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames |
 | [tools/capture_frames.py](tools/capture_frames.py), [tools/testdata](tools/testdata) | captured remote frames (from the nRF24 logs) as test data |
 | [tools/bridge_console.py](tools/bridge_console.py) | test console: drives the nRF52840 while the nRF24 listens |
-| [tools/nrf24-scanner](tools/nrf24-scanner) | ESP32-S3 + nRF24 receive firmware and the decoding scripts |
+| [tools/send_test.py](tools/send_test.py) | send test: `on` / `off` (G2 ON / OFF) etc. from the command line via the nRF52840 |
+| [tools/rx_diag.py](tools/rx_diag.py) | receive diagnostics for the nRF52840 (bursts, scan, chips, bletest); result: the nRF52840 cannot receive the remote, the nRF24 does that |
+| [tools/nrf24-scanner](tools/nrf24-scanner) | ESP32-S3 + nRF24 research receiver firmware and the decoding scripts (the box itself runs ESPHome) |
 
 ## Credits
 

@@ -18,16 +18,56 @@ int main() {
   lumaro::Frame f;
   bool on = false;
   CHECK(lumaro::parse_rx(fmt_rx(0x2E, 0xA5, 0x79, 2, 0x05, 0x05, 0xF8, -61), f));
-  CHECK(std::string(f.id) == "2EA5" && f.seq == 0x79 && f.group == 2 && f.code == 0x05 && f.rssi == -61);
+  CHECK(std::string(f.id) == "2EA5" && f.seq == 0x79 && f.group == 2 && f.code == 0x05);
   CHECK(lumaro::group_effect(f.code, f.group, on) == 2 && on);
   CHECK(lumaro::parse_rx(fmt_rx(0x5F, 0x29, 0xE9, 0, 0xC1, 0x01, 0xF4, -80), f));
   CHECK(std::string(f.id) == "5F29" && f.code == 0xC1);
   CHECK(lumaro::group_effect(f.code, f.group, on) == 0);              // held stage: no change
   // older firmware without "k ... mhz ..." at the end still parses
   CHECK(lumaro::parse_rx("rx id 2EA5 seq 7B group 1 code 0C b10 0C b12 F8 rssi -55", f));
-  CHECK(f.seq == 0x7B && f.group == 1 && f.code == 0x0C && f.rssi == -55);
+  CHECK(f.seq == 0x7B && f.group == 1 && f.code == 0x0C);
+  CHECK(lumaro::parse_rx("rx id 5F29 seq E0 group 2 code 1A", f));      // short form (simulation text)
+  CHECK(std::string(f.id) == "5F29" && f.seq == 0xE0 && f.code == 0x1A);
   CHECK(lumaro::parse_rx(fmt_rx(0x2E, 0xA5, 0x60, 0, 0xC1, 0x01, 0xF8, -47, 0x9A, 2475), f));
-  CHECK(f.seq == 0x60 && f.code == 0xC1 && f.rssi == -47);
+  CHECK(f.seq == 0x60 && f.code == 0xC1);
+  // current firmware: id and byte 12 after the code; "ok held" for holds
+  CHECK(lumaro::parse_sent("ok sent seq D3 group 2 code 14 id 5F29 b12 F4  A 17 rounds 102 frames 146 ms  "
+                           "B 70 rounds 420 frames 602 ms  round 8600 us  6 freqs 3 bands", f));
+  CHECK(f.seq == 0xD3 && f.group == 2 && f.code == 0x14 && std::string(f.id) == "5F29");
+  int last = 0;
+  CHECK(lumaro::parse_held("ok held seq D3-D5 group 2 code 11 id 2EA5 b12 F8  hold 3000 ms  A 300 frames", f, last));
+  CHECK(f.seq == 0xD3 && last == 0xD5 && f.group == 2 && f.code == 0x11 && std::string(f.id) == "2EA5");
+  CHECK(!lumaro::parse_held("ok sent seq D3 group 2 code 14", f, last));
+  {
+    int hms = -1;
+    CHECK(lumaro::parse_held("ok held seq D3-D5 group 2 code 11 id 2EA5 b12 F8  hold 3000 ms  A 300 frames", f, last, &hms) &&
+          hms == 3000);
+    CHECK(lumaro::parse_held("ok held seq D3-D5 group 2 code 11", f, last, &hms) && hms == 0);
+  }
+  // brightness scale: lowest level below the 10 % preset; presets show their own value
+  {
+    lumaro::Params Q;
+    CHECK(lumaro::bri_pct(Q, 0) == Q.bri_min_pct && lumaro::bri_pct(Q, Q.bri_p10) == 10.0f &&
+          lumaro::bri_pct(Q, Q.bri_p50) == 50.0f && lumaro::bri_pct(Q, Q.bri_steps) == 100.0f);
+    CHECK(lumaro::bri_step(Q, 1) == 0 && lumaro::bri_step(Q, 10) == Q.bri_p10 && lumaro::bri_step(Q, 75) == Q.bri_p75 &&
+          lumaro::bri_step(Q, 100) == Q.bri_steps);
+    for (int s = 1; s <= Q.bri_steps; s++) CHECK(lumaro::bri_pct(Q, s) > lumaro::bri_pct(Q, s - 1));
+    // light entity round trip (step -> HA value -> step) for every step: otherwise the box would
+    // "correct" every remote press (seen 2026-12-19 with scrambled settings)
+    for (int s = 0; s <= Q.bri_steps; s++) {
+      lumaro::GroupState g = {1, (uint8_t) s, 0}, w = g;
+      lumaro::want_brightness(Q, w, lumaro::light_brightness(Q, g));
+      CHECK(w.on && w.bri == s);
+    }
+    CHECK(lumaro::params_ok(Q));
+    lumaro::Params old6;                 // the old positional list {15, 10, 20, 5, 14, 3} on the new layout
+    old6.bri_steps = 15; old6.bri_min_pct = 10; old6.bri_p10 = 20; old6.bri_p20 = 5; old6.bri_p50 = 14; old6.bri_p75 = 3;
+    CHECK(!lumaro::params_ok(old6));
+    // holds by time: whole range in bri_full_ms / ct_full_ms
+    CHECK(lumaro::hold_steps(Q, 0x18, Q.bri_full_ms) == Q.bri_steps && lumaro::hold_steps(Q, 0x11, 100) == 1);
+    CHECK(lumaro::hold_steps(Q, 0x12, Q.ct_full_ms) == Q.ct_steps && lumaro::hold_steps(Q, 0x1A, 2000) == 0);
+  }
+  CHECK(lumaro::parse_id("2EA5") == 0x2EA5 && lumaro::parse_id("2EA") == -1 && lumaro::parse_id("XYZW") == -1);
   CHECK(lumaro::parse_sent("ok sent seq 7A group 2 code 14  A 17 rounds 102 frames 141 ms  B 70 rounds", f));
   CHECK(lumaro::parse_sent("ok sent seq 7B group 2 code 05  A 16 rounds 96 frames 142 ms  B 69 rounds 414 "
                            "frames 600 ms  round 8701 us  6 freqs 3 bands  timing us min/avg/max:  A ramp "
@@ -93,7 +133,7 @@ int main() {
     CHECK(lumaro::apply(s, P, 0x05, 0) == 2 && s.g[2].on);            // G2 ON
     CHECK(lumaro::apply(s, P, 0x1A, 2) == 2 && s.g[2].bri == lumaro::bri_step(P, 50));
     CHECK(lumaro::apply(s, P, 0x11, 2) == 2 && s.g[2].bri == lumaro::bri_step(P, 50) + 1);
-    CHECK(lumaro::apply(s, P, 0x91, 2) == 2 && s.g[2].bri == lumaro::bri_step(P, 50) + 1 + P.hold_steps);
+    CHECK(lumaro::apply(s, P, 0x91, 2) == 0 && s.g[2].bri == lumaro::bri_step(P, 50) + 1);   // held stage: at release
     CHECK(lumaro::apply(s, P, 0x1F, 2) == 2 && s.g[2].ct == P.ct_steps);  // CDL
     CHECK(lumaro::apply(s, P, 0x12, 2) == 2 && s.g[2].ct == P.ct_steps - 1);
     CHECK(lumaro::apply(s, P, 0x1C, 2) == 2 && s.g[2].bri == 0);         // ED
@@ -101,6 +141,56 @@ int main() {
     CHECK(lumaro::apply(s, P, 0x04, 2) == 0 && lumaro::apply(s, P, 0x13, 2) == 0);  // lock, timer
     CHECK(lumaro::apply(s, P, 0x09, 2) == 2 && !s.g[2].on);
     CHECK(s.g[1].on == 0 && s.g[3].on == 0);
+  }
+  // lamp slots: presses of a remote reach only the slot of that remote and group
+  {
+    lumaro::Bridge b;
+    b.params = P;
+    b.est = lumaro::power_on_state(P);
+    b.slots.s[1] = {1, {0x2E, 0xA5}, 0xF8, 2, 0xD2};     // lamp 1: remote 1, group 2
+    b.slots.s[2] = {1, {0x5F, 0x29}, 0xF4, 2, 0x10};     // lamp 2: remote 2, group 2
+    b.slots.s[3] = {1, {0x2E, 0xA5}, 0xF8, 3, 0xD0};     // lamp 3: remote 1, group 3 (older counter)
+    CHECK(lumaro::find_slot(b.slots, 0x5F29, 2) == 2 && lumaro::find_slot(b.slots, 0x5F29, 1) == 0);
+    CHECK(lumaro::apply_press(b, 0x5F29, 0x05, 0) == 2 && b.est.g[2].on && !b.est.g[1].on);   // remote 2: G2 ON
+    CHECK(lumaro::apply_press(b, 0x2EA5, 0x06, 0) == 3 && b.est.g[3].on && !b.est.g[1].on);   // remote 1: G3 ON
+    CHECK(lumaro::apply_press(b, 0x2EA5, 0x01, 2) == 1 && b.est.g[1].on);                      // ON, group 2 selected
+    CHECK(lumaro::apply_press(b, 0x2EA5, 0x1A, 3) == 3 && b.est.g[3].bri == lumaro::bri_step(P, 50));
+    CHECK(b.est.g[1].bri == P.bri_steps);                                                       // lamp 1 untouched
+    CHECK(lumaro::apply_press(b, 0x1234, 0x05, 0) == 0);                                        // unknown remote
+    CHECK(lumaro::apply_press(b, 0x2EA5, 0x07, 0) == 0);                                        // G4: no slot
+    // group 0 (nothing selected on the remote): every slot of that remote, no other remote
+    b.est.g[1].bri = b.est.g[3].bri = P.bri_steps;
+    CHECK(lumaro::apply_press_mask(b, 0x2EA5, 0x18, 0) == ((1 << 1) | (1 << 3)));               // brightness -
+    CHECK(b.est.g[1].bri == P.bri_steps - 1 && b.est.g[3].bri == P.bri_steps - 1);
+    CHECK(b.est.g[2].bri == P.bri_steps);                                                       // remote 2's lamp untouched
+    CHECK(lumaro::apply_press_mask(b, 0x2EA5, 0x1D, 0) == ((1 << 1) | (1 << 3)));               // 75 %
+    CHECK(b.est.g[1].bri == lumaro::bri_step(P, 75) && b.est.g[3].bri == lumaro::bri_step(P, 75));
+    CHECK(lumaro::apply_press_mask(b, 0x2EA5, 0x09, 0) == ((1 << 1) | (1 << 3)));               // OFF, no group
+    CHECK(!b.est.g[1].on && !b.est.g[3].on && b.est.g[2].on);
+    CHECK(lumaro::apply_press(b, 0x2EA5, 0x01, 0) == 1 && b.est.g[1].on && b.est.g[3].on);      // ON, no group
+    CHECK(lumaro::apply_press_mask(b, 0x2EA5, 0x18, 2) == (1 << 1));                            // group 2: lamp 1 only
+    CHECK(lumaro::apply_press_mask(b, 0x2EA5, 0x18, 4) == 0);                                   // group 4: no slot
+    // hold end: steps by time, beyond the first (tap) step; group 0 = all slots of that remote
+    b.est.g[1].bri = b.est.g[3].bri = P.bri_steps;
+    CHECK(lumaro::apply_hold_mask(b, 0x2EA5, 0x18, 0, P.bri_full_ms * 2 / 3) == ((1 << 1) | (1 << 3)));
+    CHECK(b.est.g[1].bri == P.bri_steps - (P.bri_steps * 2 / 3 - 1) && b.est.g[3].bri == b.est.g[1].bri);
+    CHECK(lumaro::apply_hold_mask(b, 0x2EA5, 0x18, 2, 20000) == (1 << 1) && b.est.g[1].bri == 0);   // clamps
+    CHECK(lumaro::apply_hold_mask(b, 0x2EA5, 0x18, 2, 200) == 0);                                // short: only the tap
+    b.est.g[1].ct = 0;
+    CHECK(lumaro::apply_hold_mask(b, 0x2EA5, 0x13, 2, 0) == 0);                                  // not a fading button
+    // counters per remote: one above the highest of all slots with that remote
+    CHECK(lumaro::next_seq(b.slots, 0x2EA5) == 0xD3 && b.slots.s[3].seq == 0xD3 && b.slots.s[1].seq == 0xD3);
+    CHECK(lumaro::next_seq(b.slots, 0x5F29) == 0x11);
+    lumaro::heard_seq(b.slots, 0x2EA5, 0xF0);
+    CHECK(b.slots.s[1].seq == 0xF0 && b.slots.s[3].seq == 0xF0 && b.slots.s[2].seq == 0x11);
+    lumaro::heard_seq(b.slots, 0x2EA5, 0xE0);                                                   // older (8-bit wrap): ignored
+    CHECK(b.slots.s[1].seq == 0xF0);
+    // the planner for a slot uses that slot's group
+    lumaro::GroupState want = {1, (uint8_t)P.bri_steps, 0};
+    lumaro::Force fo;
+    CHECK(lumaro::next_code(b.est.g[2], want, fo, P, b.slots.s[2].group) == 0);                // already on
+    want.on = 0;
+    CHECK(lumaro::next_code(b.est.g[2], want, fo, P, b.slots.s[2].group) == 0x14);             // G2 OFF
   }
   printf("lumaro.h test: %s\n", bad ? "FAIL" : "all OK");
   return bad ? 1 : 0;

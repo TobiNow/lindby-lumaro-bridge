@@ -36,6 +36,14 @@ def cpp_frames():
         subprocess.run(["g++", "-std=c++17", "-Wall", "-o", esp,
                         os.path.join(HERE, "..", "firmware", "esphome", "test", "lumaro_h_test.cpp")], check=True)
         res_esp = subprocess.run([esp], capture_output=True, text=True)
+        rx = os.path.join(d, "lumaro_rx_test")
+        esp_test = os.path.join(HERE, "..", "firmware", "esphome", "test")
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-o", rx,
+                        os.path.join(esp_test, "lumaro_rx_test.cpp"), os.path.join(FW, "src", "lumaro_frame.cpp")],
+                       check=True)
+        res_rx = subprocess.run([rx], capture_output=True, text=True, cwd=esp_test)
+        res_esp.stdout += res_rx.stdout
+        res_esp.returncode |= res_rx.returncode
     return res, res_esp
 
 

@@ -20,10 +20,11 @@ MHz (including 2407 / 2445 / 2475, which BLE can't use), up to 255 bytes per pac
 whitening or CRC, back to back. That is exactly what the remote's signal looks like to an FSK
 receiver.
 
-## Test receiver: ESP32-S3 + nRF24L01+PA+LNA
+## Receiver: ESP32-S3 + nRF24L01+PA+LNA
 
-Used for all the decoding work; it stays the "ear" for checking what the nRF52840 sends.
-Firmware and scripts: [tools/nrf24-scanner](../tools/nrf24-scanner).
+Used for all the decoding work, and now the receiver of the Home Assistant box: with ESPHome it
+hears the original remotes and the box's own frames ([firmware/esphome](../firmware/esphome)).
+Research firmware and scripts: [tools/nrf24-scanner](../tools/nrf24-scanner).
 
 | nRF24 | ESP32-S3 |
 |---|---|
@@ -41,6 +42,7 @@ Firmware and scripts: [tools/nrf24-scanner](../tools/nrf24-scanner).
 | Hardware | Why not |
 |---|---|
 | nRF24L01+ as transmitter | max. 32 + 5 bytes per packet (the frame needs 168), ≥ 130 µs gaps |
+| nRF52840 as receiver | hears the remote's energy (bursts at −45…−32 dBm) and ordinary BLE fine, but never syncs on the remote's frames in any mode, sync pattern or bit order (no alternating preamble; possibly frequency/rate tolerance). The nRF24 receives instead |
 | ESP32-S3 Bluetooth (BLE 5 extended advertising) | works on air (decoded by the nRF24), but only even MHz, ~1 frame per 40 ms, about half on the wrong channel; the lamp did not react |
 | ESP32-C6 / H2, Zigbee dongles, CC2531 | standard 802.15.4 at 2 Mchip/s only |
 | CC2500 | max. 500 kBaud |

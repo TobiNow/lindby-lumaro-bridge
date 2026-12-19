@@ -22,7 +22,9 @@ namespace radio {
 static const int TX_ADDR_BYTES = 4;
 static const int MAX_SLOTS = 16;
 
-static uint8_t rxBuf[lumaro::RX_BYTES];      // the radio writes here by DMA
+static uint8_t rxBuf[RX_MAX_BYTES];          // the radio writes here by DMA
+static RxConfig rxc = {false, 0, {0}, lumaro::RX_BYTES, 5};
+static bool rxcSet = false;
 static bool rxOn = false;
 static uint16_t rxMhz = 0;
 
@@ -73,6 +75,20 @@ static void setPacket(int addrBytes, int payload) {
                      ((addrBytes - 1) << RADIO_PCNF1_BALEN_Pos) |
                      (RADIO_PCNF1_ENDIAN_Big << RADIO_PCNF1_ENDIAN_Pos) |
                      (RADIO_PCNF1_WHITEEN_Disabled << RADIO_PCNF1_WHITEEN_Pos);
+  NRF_RADIO->CRCCNF = 0;                                    // bleTest() turns the CRC on
+}
+
+static uint8_t bitrev8(uint8_t b) {
+  b = (b & 0xF0) >> 4 | (b & 0x0F) << 4;
+  b = (b & 0xCC) >> 2 | (b & 0x33) << 2;
+  return (b & 0xAA) >> 1 | (b & 0x55) << 1;
+}
+
+void rxConfigure(const RxConfig &c) {
+  rxc = c;
+  if (rxc.len < 1 || rxc.len > RX_MAX_BYTES) rxc.len = RX_MAX_BYTES;
+  if (rxc.syncLen < 2 || rxc.syncLen > 5) rxc.syncLen = 5;
+  rxcSet = true;
 }
 
 void init(int8_t dbm) {
@@ -108,6 +124,7 @@ BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs) {
   rxStop();
   disable();
   cycInit();
+  NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;   // sending: always BLE 1M
   setPacket(TX_ADDR_BYTES, chipBytes - TX_ADDR_BYTES);
   NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
   uint32_t start = micros();
@@ -144,10 +161,19 @@ BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs) {
 
 void rxStart(uint16_t mhz) {
   disable();
-  uint8_t sync[lumaro::RX_SYNC_BYTES];
-  lumaro::rxSync(sync);
-  setPacket(lumaro::RX_SYNC_BYTES, lumaro::RX_BYTES);
-  setAddress(sync, lumaro::RX_SYNC_BYTES);
+  if (!rxcSet) {
+    lumaro::rxSync(rxc.sync);
+    rxcSet = true;
+  }
+  uint8_t sync[5];
+  const int sl = rxc.syncLen;
+  for (int i = 0; i < sl; i++) {
+    uint8_t b = rxc.sync[(rxc.order & 2) ? sl - 1 - i : i];
+    sync[i] = (rxc.order & 1) ? bitrev8(b) : b;
+  }
+  NRF_RADIO->MODE = (rxc.nrfMode ? RADIO_MODE_MODE_Nrf_1Mbit : RADIO_MODE_MODE_Ble_1Mbit) << RADIO_MODE_MODE_Pos;
+  setPacket(sl, rxc.len);
+  setAddress(sync, sl);
   NRF_RADIO->FREQUENCY = mhz - 2400;
   NRF_RADIO->PACKETPTR = (uint32_t)rxBuf;
   // keep receiving: after each packet start again at once; measure RSSI at the address match
@@ -169,14 +195,135 @@ bool rxActive() { return rxOn; }
 
 uint16_t rxFreq() { return rxOn ? rxMhz : 0; }
 
-bool rxPoll(uint8_t out[lumaro::RX_BYTES], int &rssiDbm) {
+bool rxPoll(uint8_t out[RX_MAX_BYTES], int &rssiDbm) {
   if (!rxOn || !NRF_RADIO->EVENTS_END) return false;
   NRF_RADIO->EVENTS_END = 0;
   // the radio only writes the buffer again after the next 40-chip sync match (the next real
   // frame on this frequency comes ~8 ms later), so copying right away is safe in practice
-  memcpy(out, rxBuf, lumaro::RX_BYTES);
+  memcpy(out, rxBuf, rxc.len);
   rssiDbm = -(int)NRF_RADIO->RSSISAMPLE;
   return true;
+}
+
+static int rssiNow() {
+  NRF_RADIO->EVENTS_RSSIEND = 0;
+  NRF_RADIO->TASKS_RSSISTART = 1;
+  while (!NRF_RADIO->EVENTS_RSSIEND) {}
+  return -(int)NRF_RADIO->RSSISAMPLE;
+}
+
+void rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm) {
+  rxStop();
+  disable();
+  NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
+  setPacket(5, RX_MAX_BYTES);
+  NRF_RADIO->PACKETPTR = (uint32_t)rxBuf;
+  for (int i = 0; i < n; i++) {
+    disable();
+    NRF_RADIO->FREQUENCY = st[i].mhz - 2400;
+    NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk;
+    NRF_RADIO->EVENTS_READY = 0;
+    NRF_RADIO->TASKS_RXEN = 1;
+    while (!NRF_RADIO->EVENTS_READY) {}
+    delayMicroseconds(20);                                  // let the receiver settle
+    uint32_t t0 = micros();
+    while (micros() - t0 < dwellUs) {
+      int v = rssiNow();
+      if (v > st[i].maxDbm) st[i].maxDbm = v;
+      st[i].sum += v;
+      st[i].n++;
+      if (v >= hotDbm) st[i].hot++;
+    }
+    yield();
+  }
+  disable();
+}
+
+int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32_t &samples) {
+  rxStop();
+  disable();
+  cycInit();
+  NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
+  setPacket(5, RX_MAX_BYTES);
+  NRF_RADIO->PACKETPTR = (uint32_t)rxBuf;
+  NRF_RADIO->FREQUENCY = mhz - 2400;
+  NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk;
+  NRF_RADIO->EVENTS_READY = 0;
+  NRF_RADIO->TASKS_RXEN = 1;
+  while (!NRF_RADIO->EVENTS_READY) {}
+  delayMicroseconds(20);
+  int n = 0;
+  bool in = false;
+  uint32_t bStart = 0, lastHot = 0;
+  int bMax = -200;
+  samples = 0;
+  uint32_t c0 = cyc(), lastYield = 0;
+  const uint32_t endUs = ms * 1000;
+  for (;;) {
+    int v = rssiNow();
+    uint32_t t = (cyc() - c0) / 64;                         // us since start (wraps after 67 s)
+    samples++;
+    if (v >= thrDbm) {
+      if (!in) { in = true; bStart = t; bMax = v; }
+      if (v > bMax) bMax = v;
+      lastHot = t;
+    } else if (in && t - lastHot > 30) {
+      in = false;
+      if (n < maxN) out[n++] = {bStart, (uint16_t)min<uint32_t>(lastHot - bStart + 1, 65535), (int8_t)bMax};
+    }
+    if (t >= endUs) break;
+    if (!in && t - lastYield > 100000) { lastYield = t; yield(); }   // keep USB alive, only between bursts
+  }
+  disable();
+  return n;
+}
+
+BleStats bleTest(uint8_t ch, uint32_t ms) {
+  static uint8_t buf[258];
+  BleStats s = {};
+  s.rssiMax = -200;
+  rxStop();
+  disable();
+  NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
+  NRF_RADIO->PCNF0 = (1 << RADIO_PCNF0_S0LEN_Pos) | (8 << RADIO_PCNF0_LFLEN_Pos) |
+                     (RADIO_PCNF0_PLEN_8bit << RADIO_PCNF0_PLEN_Pos);
+  NRF_RADIO->PCNF1 = (255 << RADIO_PCNF1_MAXLEN_Pos) | (3 << RADIO_PCNF1_BALEN_Pos) |
+                     (RADIO_PCNF1_ENDIAN_Little << RADIO_PCNF1_ENDIAN_Pos) |
+                     (RADIO_PCNF1_WHITEEN_Enabled << RADIO_PCNF1_WHITEEN_Pos);
+  NRF_RADIO->BASE0 = 0x89BED600;
+  NRF_RADIO->PREFIX0 = 0x8E;
+  NRF_RADIO->CRCCNF = (RADIO_CRCCNF_LEN_Three << RADIO_CRCCNF_LEN_Pos) |
+                      (RADIO_CRCCNF_SKIPADDR_Skip << RADIO_CRCCNF_SKIPADDR_Pos);
+  NRF_RADIO->CRCPOLY = 0x00065B;
+  NRF_RADIO->CRCINIT = 0x555555;
+  NRF_RADIO->DATAWHITEIV = ch;
+  NRF_RADIO->FREQUENCY = ch == 37 ? 2 : ch == 38 ? 26 : 80;
+  NRF_RADIO->PACKETPTR = (uint32_t)buf;
+  NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_START_Msk |
+                      RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
+  NRF_RADIO->EVENTS_END = 0;
+  NRF_RADIO->TASKS_RXEN = 1;
+  uint32_t t0 = millis();
+  while (millis() - t0 < ms) {
+    if (!NRF_RADIO->EVENTS_END) { yield(); continue; }
+    NRF_RADIO->EVENTS_END = 0;
+    if (!NRF_RADIO->CRCSTATUS) { s.crcErr++; continue; }
+    s.ok++;
+    int rssi = -(int)NRF_RADIO->RSSISAMPLE;
+    if (rssi > s.rssiMax) s.rssiMax = rssi;
+    if (buf[1] < 6) continue;                               // no advertiser address
+    bool known = false;
+    for (int i = 0; i < s.nAddr; i++) known |= !memcmp(s.addr[i], buf + 2, 6);
+    if (!known && s.nAddr < 8) {
+      memcpy(s.addr[s.nAddr], buf + 2, 6);
+      s.rssi[s.nAddr] = rssi;
+      s.type[s.nAddr] = buf[0] & 0x0F;
+      s.nAddr++;
+    }
+  }
+  disable();
+  NRF_RADIO->CRCCNF = 0;
+  return s;
 }
 
 }  // namespace radio
