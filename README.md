@@ -40,34 +40,36 @@ Assistant follows presses on the remote and the box can learn a lamp's remote by
 
 ### Connections
 
-ESP32-S3 on the left (only the pins used are drawn, not their positions on the board), Pro Micro
-nRF52840 on the right as seen from the component side with USB at the top (real pin order).
-Arrows show the direction; only the four marked pins (●) on the Pro Micro need header pins.
+ESP32-S3 in the middle (only the pins used are drawn, not their positions on the board),
+nRF24L01+ on the left (pin names, not the module's pin order: go by the labels on your module),
+Pro Micro nRF52840 on the right as seen from the component side with USB at the top (real pin
+order). Arrows show the direction; only the four marked pins (●) on the Pro Micro need header
+pins. 3V3 and GND are drawn on both sides of the ESP32: the nRF24 and the Pro Micro can share the
+same 3V3 pin, and any GND pin works.
 
 ```
-          Home Assistant
-                ▲
-                ┊ Wi-Fi
-                ▼
-  ┌────────────────────────────┐            ┌───[ USB-C ]───┐
-  │     ESP32-S3 (ESPHome)     │       B-   │ o           o │  B+
-  │                    GPIO 18 ●◄───────────│ ●  006  RAW ● │◄───┐  3V3 → RAW
-  │                    GPIO 17 ●───────────►│ ●  008  GND o │    │
-  │                        GND ●────────────│ ●  GND  RST o │    │
-  │                        3V3 ●──┐         │ o  GND  VCC o │    │
-  └─────────────┬──────────────┘  │         │ o  017  031 o │    │
-                │ USB-C           │         │ o  020  029 o │    │
-                │                 │         │ o  022  002 o │    │
-         USB power supply         │         │ o  024  115 o │    │
-                                  │         │ o  100  113 o │    │
-                                  │         │ o  011  111 o │    │
-                                  │         │ o  104  010 o │    │
-                                  │         │ o  106  009 o │    │
-                                  │         └──[ antenna ]──┘    │
-                                  └──────────────────────────────┘
-                                                   )))
-                                         2.4 GHz to the lamp, and
-                                         from the original remote
+                                Home Assistant
+                                      ▲
+                                      ┊ Wi-Fi
+                                      ▼
+  ┌────────────┐        ┌────────────────────────────┐            ┌───[ USB-C ]───┐
+  │ nRF24L01+  │        │     ESP32-S3 (ESPHome)     │       B-   │ o           o │  B+
+  │         CE ●◄───────● GPIO 9             GPIO 18 ●◄───────────│ ●  006  RAW ● │◄───┐  3V3 → RAW
+  │        CSN ●◄───────● GPIO 10            GPIO 17 ●───────────►│ ●  008  GND o │    │
+  │        SCK ●◄───────● GPIO 12                GND ●────────────│ ●  GND  RST o │    │
+  │       MOSI ●◄───────● GPIO 11                3V3 ●──┐         │ o  GND  VCC o │    │
+  │       MISO ●───────►● GPIO 13                    │  │         │ o  017  031 o │    │
+  │        IRQ ●───────►● GPIO 14                    │  │         │ o  020  029 o │    │
+  │        VCC ●◄───────● 3V3                        │  │         │ o  022  002 o │    │
+  │        GND ●────────● GND                        │  │         │ o  024  115 o │    │
+  └────────────┘        └─────────────┬──────────────┘  │         │ o  100  113 o │    │
+       (((                            │ USB-C           │         │ o  011  111 o │    │
+  2.4 GHz from the                    │                 │         │ o  104  010 o │    │
+  original remotes             USB power supply         │         │ o  106  009 o │    │
+                                                        │         └──[ antenna ]──┘    │
+                                                        └──────────────────────────────┘
+                                                                         )))
+                                                                  2.4 GHz to the lamp
 ```
 
 | ESP32-S3 | Wire | Pro Micro nRF52840 | Signal |
