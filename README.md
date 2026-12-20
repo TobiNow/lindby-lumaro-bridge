@@ -39,9 +39,14 @@ Home Assistant <──Wi-Fi──> ESP32-S3 (ESPHome)
 | Tweezers or a short wire | to tap the Pro Micro's RST to GND (bootloader) |
 | Box | optional |
 
-### Setup wizard (experimental)
+Then set up the two boards in one of two ways: **option 1**, the setup wizard, or **option 2**,
+by hand with a few commands.
 
-The setup wizard [tools/setup-gui](tools/setup-gui) walks you through everything:
+### Option 1: setup wizard (experimental)
+
+The setup wizard [tools/setup-gui](tools/setup-gui) walks you through everything. **You have to
+install `git` and a Rust toolchain ([rustup.rs](https://rustup.rs)) first**; the wizard handles
+everything else (Python check, ESPHome, compiler). It does:
 
 1. checking that you have every part;
 2. checking your computer and installing ESPHome into its own folder;
@@ -52,16 +57,14 @@ The setup wizard [tools/setup-gui](tools/setup-gui) walks you through everything
 
 > [!WARNING]
 > **Experimental:** the wizard has not been fully tested yet. It is meant for **Linux only** and has
-> only been tried on Linux so far. If a step fails, the manual way is described in
-> [firmware/esphome](firmware/esphome) and [firmware/nrf52840-transmitter](firmware/nrf52840-transmitter).
+> only been tried on Linux so far. If a step fails, use [option 2: manual setup](#option-2-manual-setup) below.
 
 > [!CAUTION]
 > **Never plug a USB cable into the Pro Micro nRF52840 while its RAW pin is wired to the ESP32.**
 > Its charging circuit would push up to ~4.2 V into the ESP32's 3.3 V rail. To flash or test the
 > Pro Micro over USB, disconnect the RAW wire first (GND and the data wires can stay).
 
-You need `git` and a Rust toolchain ([rustup.rs](https://rustup.rs)). Everything else (Python
-check, ESPHome, compiler) is handled by the wizard.
+Clone the repository and start the wizard:
 
 ```
 git clone https://github.com/TobiNow/lindby-lumaro-bridge.git
@@ -72,12 +75,87 @@ cargo run --release
 The first `cargo run` compiles the wizard (a few minutes); later starts are instant. You can
 also start the built program directly: `tools/setup-gui/target/release/lumaro-setup`.
 
+### Option 2: manual setup
+
+No wizard and no Rust needed: you install ESPHome and PlatformIO and run the commands below
+yourself. Use this if the wizard doesn't work for you. Have all the parts from
+[Hardware you need](#hardware-you-need) ready, and flash both boards **before** wiring them. All
+commands are run from the repository folder.
+
+Install ESPHome and PlatformIO (once) and clone the repository:
+
+```
+pipx install esphome
+pipx install platformio
+git clone https://github.com/TobiNow/lindby-lumaro-bridge.git
+cd lindby-lumaro-bridge
+```
+
+Build the nRF52840 transmitter firmware. You can skip this and use the ready-made
+`tools/setup-gui/assets/transmitter.uf2` instead.
+
+```
+pio run -d firmware/nrf52840-transmitter
+```
+
+> [!CAUTION]
+> **The Pro Micro must not be wired to the ESP32 while it is plugged in by USB.** Its RAW pin
+> would push up to ~4.2 V into the ESP32's 3.3 V rail and can damage it. Flash it before wiring;
+> if it is already wired, unplug the Dupont wires first.
+
+Plug the Pro Micro in by USB and tap RST to GND twice quickly. A drive (e.g. `NICENANO`) appears.
+Where it is mounted depends on your system (e.g. `/run/media/$USER/NICENANO` or
+`/media/$USER/NICENANO`); `lsblk -o NAME,LABEL,MOUNTPOINT` shows it (if it has no mount point, open it once in your file
+manager). Copy the firmware onto it,
+with that path in place of `<drive>`. The board restarts by itself.
+
+```
+cp firmware/nrf52840-transmitter/.pio/build/promicro_nrf52840/firmware.uf2 <drive>/
+```
+
+The repository has no `secrets.yaml`, only the template `secrets.example.yaml`. Copy the template
+to create your own secrets file (git ignores it), and generate an API key:
+
+```
+cp firmware/esphome/secrets.example.yaml firmware/esphome/secrets.yaml
+python3 -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
+```
+
+Open the file and fill in `wifi_ssid`, `wifi_password`, `fallback_password` (at least 8
+characters) and `api_encryption_key` (the key printed above):
+
+```
+nano firmware/esphome/secrets.yaml
+```
+
+Plug the ESP32 in by USB (the board's COM port), then build and flash it. `default_remote_id 0x0000`
+makes the box start without a preset remote; you teach it yours later. Put the ESP32's serial port
+in place of `<port>`: often `/dev/ttyACM0` or `/dev/ttyUSB0`, and `ls -l /dev/serial/by-id/` shows
+which one appeared when you plugged it in. If you leave out `--device <port>`, ESPHome asks you to
+pick one.
+
+```
+esphome -s default_remote_id 0x0000 run firmware/esphome/lumaro-bridge.yaml --device <port>
+```
+
+If the port can't be opened, add yourself to the serial group (`sudo usermod -aG dialout $USER`
+on Ubuntu/Debian, `uucp` on Arch) and log in again. If the upload can't connect, hold BOOT, tap
+RST, release BOOT and try again.
+
+Then wire everything as in [Connections](#connections), keeping the caution above in mind. To add
+the box to Home Assistant and teach it your remote, see the [ESPHome setup](firmware/esphome/README.md#setup)
+and [Use your own remote](#use-your-own-remote). Later updates of the ESP32 can go over Wi-Fi:
+
+```
+esphome -s default_remote_id 0x0000 run firmware/esphome/lumaro-bridge.yaml --device lumaro-bridge.local
+```
+
 ### Use your own remote
 
 The box works with the remote that is already paired with your lamp: nothing new is paired. In
 Home Assistant press **Lamp 1 learn remote** and tap the lamp's group ON button on your remote
 about once a second until **Learn status** says it is learned (details in
-[firmware/esphome](firmware/esphome#teaching-the-box-a-remote)). The diagnostic **Lamp 1 remote**
+[firmware/esphome](firmware/esphome/README.md#teaching-the-box-a-remote)). The diagnostic **Lamp 1 remote**
 then shows your remote's ID. The IDs that appear in this repository (e.g. `2EA5`) belong to the
 author's remotes and are only examples.
 
