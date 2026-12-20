@@ -9,9 +9,9 @@ at a time:
 2. **Computer**: checks for Python 3.11+ with `venv`, access to USB serial ports (group `dialout`,
    or `uucp` on Arch) and disk space, then installs ESPHome (version 2026.12.1, the one the
    firmware is tested with) into its own folder. If something is missing, it shows the command to run.
-3. **Wi-Fi**: Wi-Fi name and password. It also generates a Home Assistant encryption key and a
-   password for the fallback hotspot. They are kept for later runs, so Home Assistant keeps
-   working when you flash again. Saving starts the ESP32 build in the background.
+3. **Wi-Fi**: Wi-Fi name and password. It also generates a Home Assistant encryption key (also
+   required for updates over Wi-Fi). It is kept for later runs, so Home Assistant keeps working
+   when you flash again. To change the Wi-Fi later, run the tool again and flash over USB. Saving starts the ESP32 build in the background.
 4. **Flash nRF52840**: plug in only the Pro Micro and tap RST to GND twice. The tool finds the
    UF2 drive and checks for SoftDevice S140 6.1.1. It then copies the built-in transmitter
    firmware and asks the board over USB whether it runs (`dump`, which only prints and sends nothing).
@@ -39,8 +39,8 @@ runs `sudo` itself.
 
 ## Differences to building by hand
 
-- All four lamp slots start **unlearned** (`-s default_remote_id 0x0000`). The YAML's default,
-  remote 2EA5 in slot 1, belongs to the author's lamp.
+- All four lamp slots start **unlearned** (`-s default_remote_id 0x0000`, also the YAML's
+  default since 2.0.0).
 - The ESP32 firmware is the one in [firmware/esphome](../../firmware/esphome), built into
   the binary at compile time.
 

@@ -121,21 +121,22 @@ cp firmware/esphome/secrets.example.yaml firmware/esphome/secrets.yaml
 python3 -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
 ```
 
-Open the file and fill in `wifi_ssid`, `wifi_password`, `fallback_password` (at least 8
-characters) and `api_encryption_key` (the key printed above):
+Open the file and fill in `wifi_ssid`, `wifi_password` and `api_encryption_key` (the key printed
+above; the template's placeholder is invalid, so the build stops until you set it). Keep the key:
+Home Assistant needs it, and every later update over Wi-Fi needs it too.
 
 ```
 nano firmware/esphome/secrets.yaml
 ```
 
-Plug the ESP32 in by USB (the board's COM port), then build and flash it. `default_remote_id 0x0000`
-makes the box start without a preset remote; you teach it yours later. Put the ESP32's serial port
+Plug the ESP32 in by USB (the board's COM port), then build and flash it. The box starts without a
+preset remote; you teach it yours later. Put the ESP32's serial port
 in place of `<port>`: often `/dev/ttyACM0` or `/dev/ttyUSB0`, and `ls -l /dev/serial/by-id/` shows
 which one appeared when you plugged it in. If you leave out `--device <port>`, ESPHome asks you to
 pick one.
 
 ```
-esphome -s default_remote_id 0x0000 run firmware/esphome/lumaro-bridge.yaml --device <port>
+esphome run firmware/esphome/lumaro-bridge.yaml --device <port>
 ```
 
 If the port can't be opened, add yourself to the serial group (`sudo usermod -aG dialout $USER`
@@ -144,11 +145,36 @@ RST, release BOOT and try again.
 
 Then wire everything as in [Connections](#connections), keeping the caution above in mind. To add
 the box to Home Assistant and teach it your remote, see the [ESPHome setup](firmware/esphome/README.md#setup)
-and [Use your own remote](#use-your-own-remote). Later updates of the ESP32 can go over Wi-Fi:
+and [Use your own remote](#use-your-own-remote). Later updates of the ESP32 can go over Wi-Fi.
+They are encrypted with the `api_encryption_key` from your `secrets.yaml`, and the box refuses any
+update without that key:
 
 ```
-esphome -s default_remote_id 0x0000 run firmware/esphome/lumaro-bridge.yaml --device lumaro-bridge.local
+esphome run firmware/esphome/lumaro-bridge.yaml --device lumaro-bridge.local
 ```
+
+### Changing the Wi-Fi settings
+
+The box has no fallback hotspot, web page or captive portal, so nobody nearby can connect to it
+or upload firmware through it. To change the Wi-Fi name or password, edit
+`firmware/esphome/secrets.yaml` and flash the ESP32 again over USB, as above with
+`--device <port>` (or run the setup tool again). The Pro Micro can stay wired for this. If the box
+can't reach your Wi-Fi, it keeps retrying; USB is the only way to give it new Wi-Fi settings.
+
+### Upgrading from an earlier version
+
+Version 2.0.0 changes the link between the two boards (see [CHANGELOG.md](CHANGELOG.md)), so
+**update both boards**:
+
+1. **The nRF52840:** unplug its Dupont wires (see the caution above), then flash the new
+   `firmware.uf2` over USB as described above. It now refuses `power` above 0 dBm, limits the
+   air time and needs the new line format from the ESP32.
+2. **The ESP32:** over USB, or over Wi-Fi with the command above. Updates over Wi-Fi now
+   **require** the key: an ESP32 that still runs the old firmware accepts this one update as
+   before, and from then on only encrypted ones.
+
+Until both are updated, the ESP32 sends nothing and shows the reason in the diagnostic
+**Transmitter firmware** (and in its log). The learned remotes and the lamp states are kept.
 
 ### Use your own remote
 
@@ -262,6 +288,7 @@ it open and use 3V3.
 |---|---|
 | [docs/protocol.md](docs/protocol.md) | the protocol, short and clean |
 | [docs/roadmap.md](docs/roadmap.md) | planned: over-the-air updates for the nRF52840 |
+| [CHANGELOG.md](CHANGELOG.md) | versions of both firmwares, upgrade notes |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [LICENSES/](LICENSES) | third-party components, their licenses and required notices |
 | [docs/hardware.md](docs/hardware.md) | boards, wiring, what was ruled out and why |
 | [docs/research-log.md](docs/research-log.md) | the full reverse-engineering log with evidence |
@@ -270,7 +297,7 @@ it open and use 3V3.
 | [firmware/esphome](firmware/esphome) | ESPHome configuration for the ESP32-S3 (Wi-Fi, Home Assistant, nRF24 receiver, lamp slots and learning) |
 | [tools/setup-gui](tools/setup-gui) | setup wizard (Rust, egui): parts, flashing both boards, Wi-Fi, wiring, Home Assistant |
 | [tools/lumaro_frame.py](tools/lumaro_frame.py) | Python reference of the frame encoding |
-| [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames |
+| [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames, the transmitter's command handling and limits, the ESP32's transmit queue |
 | [tools/capture_frames.py](tools/capture_frames.py), [tools/testdata](tools/testdata) | captured remote frames (from the nRF24 logs) as test data |
 | [tools/bridge_console.py](tools/bridge_console.py) | test console: drives the nRF52840 while the nRF24 listens |
 | [tools/send_test.py](tools/send_test.py) | send test: `on` / `off` (G2 ON / OFF) etc. from the command line via the nRF52840 |
@@ -290,6 +317,9 @@ is in [docs/research-log.md](docs/research-log.md).
 Use this project only with your own lamps and remotes. The receiver can hear any remote nearby,
 and the transmitter can send as any remote ID.
 
+**The lamps' radio protocol has no authentication: anyone within radio range can control the
+lamps, with or without this bridge.** The bridge does not add that weakness and cannot fix it.
+
 ## Radio regulations
 
 This project **transmits on 2.4 GHz**. You are responsible for operating it lawfully where you live.
@@ -303,11 +333,15 @@ This project **transmits on 2.4 GHz**. You are responsible for operating it lawf
   when you build it yourself; see the allocation's notes.
 - **The nRF52840 is the only transmitter of the box.** It sends only on the remote's six
   frequencies (2404–2475 MHz), a few short frames per button press, and the firmware refuses any
-  frequency outside 2402–2480 MHz. Its default power is **0 dBm (1 mW)**. If the lamp is too far
-  away, you can raise it with the transmitter's `power` command up to **+8 dBm (6.3 mW)**, the
-  chip's maximum ([firmware/nrf52840-transmitter](firmware/nrf52840-transmitter)). At +8 dBm the
-  limit of 10 mW EIRP holds only with an antenna gain of at most 2 dBi, such as the board's own
-  small antenna. Don't fit a gain antenna.
+  frequency outside 2402–2480 MHz. Its power is **capped at 0 dBm (1 mW)** when the firmware is
+  built; the `power` command can only lower it. The cap can be raised at build time, up to the
+  chip's +8 dBm (6.3 mW), see [firmware/nrf52840-transmitter](firmware/nrf52840-transmitter#power-cap);
+  **if you do, you are responsible for staying within your local limits**. At +8 dBm the limit
+  of 10 mW EIRP holds only with an antenna gain of at most 2 dBi, such as the board's own small
+  antenna. Don't fit a gain antenna.
+- **Air time is limited:** one command is on air for at most 11 s (a 10 s hold), and all commands
+  together for at most 300 s in any 10 minutes. The ESP32 also rate-limits presses from Home
+  Assistant actions and buttons.
 - **The nRF24L01+ (with PA+LNA) only receives.** The firmware never switches it to transmit: no
   auto-acknowledge, no transmit commands, receive mode only, its power setting at the minimum, and
   only channels 2400–2483 MHz.

@@ -6,8 +6,9 @@ Home Assistant <──Wi-Fi──> ESP32-S3 (this)
                                   └──SPI───< nRF24L01+ <))) original remotes
 ```
 
-- **Sending:** the ESP32-S3 sends text commands to the nRF52840 (`seq 7B`, `send 14 2 2EA5 F8`,
-  `hold 18 2 2000 2EA5 F8`) and reads its answers. All transmit radio work happens in the nRF52840.
+- **Sending:** the ESP32-S3 sends one line per press to the nRF52840, with the counter and a
+  checksum (`send 14 2 2EA5 F8 7B*XX`, `hold 18 2 2000 2EA5 F8 7C*XX`), and reads its answers.
+  All transmit radio work happens in the nRF52840. See [Sending](#sending).
 - **Receiving:** the nRF24L01+ is wired directly to the ESP32-S3 and hears the lamps' own remotes
   (`nrf24_esp.h`: SPI driver and receive task; `lumaro_rx.h`: decoding, presses, learning).
   The nRF52840 cannot receive the remote (see [docs/research-log.md](../../docs/research-log.md)).
@@ -20,8 +21,9 @@ edit `lumaro-bridge.yaml` by hand.
 The box has **4 lamp slots**. A slot is one lamp (or one group of lamps) and stores the remote it is
 paired with: the remote's ID (bytes 5–6), byte 12, and the group. The box sends **as that remote**,
 so the lamp needs no new pairing: it keeps its own remote, and the box learns that remote by
-listening. Slot 1 starts with remote 1 (ID 2EA5, byte 12 F8, group 2), see the substitutions;
-with `default_remote_id: "0x0000"` all slots start unlearned (the setup wizard builds that way).
+listening. All slots start unlearned (`default_remote_id: "0x0000"`); with e.g.
+`default_remote_id: "0x2EA5"` slot 1 starts with that remote (plus `default_remote_b12`,
+`default_group`).
 Learned slots are saved in flash and survive restarts.
 
 ### Teaching the box a remote
@@ -54,7 +56,8 @@ different groups (learn each with its own group ON button).
 | Lamp N resync, Lamp N state (no radio) (configuration) | correcting the state, see below |
 | Lamp N remote (diagnostic) | the learned remote of slot N (`2EA5 / F8, group 2`) or "not learned" |
 | Receiver connected, Receiver packets, Transmitter connected (diagnostic) | nRF24 set up and answering; packets received; nRF52840 answers (status every 30 s) |
-| Simulate transmitter, Simulated line (configuration) | test without the nRF52840: the ESP32 answers its own commands, and a typed `rx id 2EA5 seq 79 group 2 code 05` line acts like a remote press |
+| Transmitter firmware (diagnostic) | the nRF52840's firmware and UART protocol, e.g. `2.0.0 (protocol 2)`, or why nothing is sent (`too old …`) |
+| Simulate transmitter, Simulated line (configuration) | **only with the substitution `debug: "true"`** (otherwise internal, the switch always off): test without the nRF52840; the ESP32 answers its own commands, and a typed `rx id 2EA5 seq 79 group 2 code 05` line acts like a remote press |
 
 ## How the sliders work
 
@@ -70,6 +73,29 @@ a slider moves, presses the fewest buttons to get there, one tap at a time:
 
 PC simulation over all 580,000 start/target combinations: always reaches the target, on average
 3.7 taps, at most 17. One tap takes ~0.9 s (like the original remote).
+
+## Sending
+
+Every press goes through **one transmit queue** (buttons, actions and the planner alike), one at
+a time: the next line goes to the nRF52840 only after the answer to the previous one (`ok sent`,
+`ok held`, `err …`) or after its timeout (tap 4 s, hold its time + 4 s), and not earlier than
+0.9 s (tap) or the hold time + 0.9 s after it was sent, as before. So a hold and several buttons
+pressed at once are sent one after the other; nothing is lost or merged.
+
+- **`err busy … retry N ms`** (the nRF52840's air-time budget is used up, see its README): the
+  press stays at the head of the queue and is sent again after N ms (0.5–60 s).
+- **Other errors and timeouts:** the press is given up and logged (it is not repeated, so a
+  "+" is never sent twice); a planner step then shows the lamp's estimate again.
+- **Rate limit:** presses from buttons and actions first pass an air-time token bucket (30 s,
+  refilled with 24 s per minute; a tap costs 0.75 s, a hold its time + 0.6 s). Normal use, even a
+  button every 2 s without end, never reaches it; an automation stuck in a loop gets at most
+  ~40 % air time, and the rest is logged as "rate limit … not sent". The queue holds 16 presses.
+  The planner is not rate-limited: it stops by itself when the lamps match.
+- **Version check:** at start (and whenever the nRF52840 restarts) the ESP32 asks `ver`. If the
+  nRF52840 runs firmware with another UART protocol than 2, nothing is sent, the log says why and
+  the diagnostic **Transmitter firmware** shows it.
+- `log_level` (substitution, default `INFO`): `DEBUG` also logs every planner step and nRF52840
+  line.
 
 The lamp model (substitutions at the top of `gen_yaml.py`, set by name):
 
@@ -120,9 +146,17 @@ Home Assistant names them `esphome.lumaro_bridge_<action>`; `lamp` is the slot 1
 
 Byte 7 is a counter. The box keeps one per remote: each command uses one above the highest value
 sent or heard from that remote, and the slots are saved in flash. After a reboot it continues at
-the saved value plus `seq_boot_offset` (default 2). The lamp does not seem to check the counter:
-it reacted to the box after the real remote had been used many times in between, and the real
-remote kept working after the box had sent higher counters (see the research log).
+the saved value plus `seq_boot_offset` (default 32). The counters are saved at most every 10 s,
+and synced to flash after every burst of sends (at most every 5 s), so a power cut loses at most
+a few; 32 covers more than one longest planner run (17 taps) and stays well inside the window of
+128 that counts as "newer".
+
+It is **not known** whether the lamp checks the counter. The tests so far point to no: the lamp
+reacted to the box after the real remote had been used many times in between (see the research
+log). Whether the real remote still works right after the box has sent higher counters is not yet
+confirmed. If the lamp does check counters, the original remote may be ignored for up to 32
+presses after a reboot of the box, until its own counter catches up. This will be verified in the
+lamp test.
 
 ## Setup
 
@@ -132,7 +166,10 @@ remote kept working after the box had sent higher counters (see the research log
 3. Build: `esphome compile lumaro-bridge.yaml`
 4. First flash over USB (the board's COM port):
    `esphome run lumaro-bridge.yaml --device /dev/serial/by-id/usb-1a86_USB_Single_Serial_…`.
-   Later updates can go over Wi-Fi.
+   Later updates can go over Wi-Fi: `esphome run lumaro-bridge.yaml --device lumaro-bridge.local`.
+   They are **encrypted and require the API key** (`ota: encryption: {}` takes the key of `api:`);
+   the box refuses uploads without it. There is no fallback hotspot, captive portal or web
+   upload. To change the Wi-Fi, edit `secrets.yaml` and flash over USB.
 5. In Home Assistant: Settings → Devices → ESPHome → add `lumaro-bridge`, with the API key from
    `secrets.yaml`.
 

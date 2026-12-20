@@ -35,7 +35,48 @@ pio run
 ```
 
 Output in `.pio/build/promicro_nrf52840/`: `firmware.zip` (serial DFU) and `firmware.uf2`
-(drag and drop).
+(drag and drop). The platform, framework and compiler versions are pinned in `platformio.ini`, so
+the same source gives the same UF2 (the setup wizard bundles it as
+`tools/setup-gui/assets/transmitter.uf2`; its SHA-256 is in [CHANGELOG.md](../../CHANGELOG.md)).
+Our sources build with `-Wall -Wextra` and no warnings.
+
+### Power cap
+
+The firmware refuses any TX power above **0 dBm** (`power` can only go lower), over USB and the
+UART alike; it is also the power after every start. The cap is set when the firmware is built.
+To change it, add a line to `platformio.ini` under `[env:promicro_nrf52840]` and build again:
+
+```
+build_flags = -DLUMARO_TX_POWER_CAP_DBM=4
+```
+
+The value must be one of the chip's steps (8 7 6 5 4 3 2 0 −4 …). **You are responsible for
+staying within your local radio limits** (Germany/EU: 10 mW EIRP including the antenna gain, see
+[Radio regulations](../../README.md#radio-regulations)).
+
+### Limits and safety checks
+
+- **Air time per command:** at most 11 s (the longest legitimate command is a 10 s hold plus the
+  0.6 s B part). A command that would take longer (e.g. after `bms 3000`) is refused with
+  `err airtime`, nothing is sent.
+- **Air-time budget:** all commands together get 300 s of air time in any 600 s (sliding window,
+  ten-second steps). A command that does not fit is refused **before** anything is sent:
+  `err busy [seq S] retry N ms` (N = when it will fit). The ESP32 then waits and sends it again.
+  For scale: the longest planner run (all 4 lamps from one end of both scales to the other) is
+  about 51 s on air, a 10 s hold 10.6 s.
+- **Lines:** longer than 159 characters are refused as a whole (`err line too long`). A line may
+  end in `*XX`, the XOR of all bytes before the `*` in hex; a wrong one gives `err checksum`.
+  Numbers must be plain digits (no `0x`, `+` or spaces).
+- **Watchdog:** about 4 s, fed in the main loop, in every transmit round and in the long receive
+  diagnostics; every wait for the radio has a timeout. If the radio does not respond, it is reset
+  and the command answers `err radio timeout`. The watchdog cannot be stopped once it runs and it
+  survives a soft reset, but the UF2 bootloader feeds it (Adafruit nRF52 bootloader,
+  `wait_for_events()`), so double-tap reset and the USB drive keep working.
+- **SoftDevice check:** this build starts at 0x26000, right after SoftDevice S140 6.x. At start
+  the firmware reads the SoftDevice's info block; if there is none or it ends somewhere else
+  (e.g. S140 7.x ends at 0x27000), it sends **nothing** and every transmit command answers
+  `err softdevice: ...` (also shown at start and in `status`). Flash a bootloader with S140 6.1.1
+  or change the linker script.
 
 ## Flash
 
@@ -56,7 +97,9 @@ boot (the Arduino core calls into the SoftDevice).
 ## Console
 
 115200 baud, one command per line, on USB serial or on the UART to the ESP32 (TX = 006 / P0.06,
-RX = 008 / P0.08). Answers and `rx` lines go to both. Every answer is one line starting with
+RX = 008 / P0.08). Answers and `rx` lines go to both. If a program keeps the USB port open
+without reading it, USB output is dropped instead of blocking, so the UART answers to the ESP32
+are never delayed. Every answer is one line starting with
 `ok` or `err`. Numbers are hex for codes, counter, ID and K; decimal for MHz, ms, dBm, seconds.
 
 | Command | Meaning |
@@ -64,11 +107,13 @@ RX = 008 / P0.08). Answers and `rx` lines go to both. Every answer is one line s
 | `on [G]` / `off [G]` | ON (01) / OFF (09), group G 0–4 (default: `group`) |
 | `gon G` / `goff G` | group button ON / OFF, G 1–4 |
 | `send B9 [G [ID [B12]]]` | one tap of any byte-9 value in hex, e.g. `send 14 2` = G2 OFF; optionally as remote ID with byte 12 for this command only, e.g. `send 05 2 5F29 F4` (default: `id`) |
+| `send B9 G ID B12 SEQ*XX` | the ESP32's form: the same, with the counter for this press and the line checksum (required for this form). Errors then carry `seq SEQ`, e.g. `err busy seq 7B retry 12000 ms …` |
 | `hold B9 G MS [ID [B12]]` | hold a button for MS ms (decimal 100–10000), e.g. `hold 18 2 2000` = brightness − for 2 s. Answer `ok held seq S1-S2 group G code C id … b12 … hold MS ms …` |
+| `hold B9 G MS ID B12 SEQ*XX` | the ESP32's form of `hold` (as `send`) |
 | `seq [N]` | show / set the next counter (hex) |
 | `group G` | default group |
 | `id XXXX [B12]` | remote ID and byte 12, e.g. `id 2EA5 F8` (remote 1, default) |
-| `power DBM` | 8 7 6 5 4 3 2 0 −4 −8 −12 −16 −20 −40 (default 0 = 1 mW; +8 = 6.3 mW is the maximum, see [Radio regulations](../../README.md#radio-regulations)) |
+| `power DBM` | 0 −4 −8 −12 −16 −20 −40 (default and cap 0 dBm = 1 mW; the cap is set at build time, see [Power cap](#power-cap)) |
 | `freqs` | show the list (`2404:56,2407:56,…`) and the subset in use |
 | `freqs M[:K] …` | set the list (max. 8, MHz 2402–2480; anything outside is refused) with the checksum constant K per entry; without `:K` the band default (else 0x52 + MHz − 2400). Example: `freqs 2404 2407:7C`. All entries are used |
 | `freqs default` | the measured six with their K |
@@ -86,7 +131,8 @@ RX = 008 / P0.08). Answers and `rx` lines go to both. Every answer is one line s
 | `bletest [S] [37\|38\|39]` | receives ordinary BLE advertising (standard access address, CRC, whitening) for S s (default 10, channel 37): proves the receive path; up to 8 `ble addr …` lines and the CRC ok / error counts |
 | `survey [S] [M\|A-B …]` | receive survey for S seconds (default 30): hops over the frequencies (default 2401–2411, 2439–2449, 2469–2479), 100 ms each, counts per frequency, then prints a table |
 | `survey stop` | end early and print the table |
-| `status` / `help` | |
+| `status` / `help` | `status` also shows the cap, the air time used in the window and a SoftDevice mismatch |
+| `ver` | `ok ver fw 2.0.0 proto 2 power-cap 0 dBm air-cap 11000 ms budget 300000 ms per 600 s softdevice ok`; the ESP32 checks `proto` (2) at start and sends nothing to other versions |
 
 Example answer:
 ```
@@ -115,8 +161,9 @@ For testing with the nRF24 listening at the same time, use `tools/bridge_console
 
 ## Tests
 
-`python3 tools/check_frame.py` (from the repository root) builds `src/lumaro_frame.cpp` and
-`src/txplan.cpp` for the PC:
+`python3 tools/check_frame.py` (from the repository root) builds `src/lumaro_frame.cpp`,
+`src/txplan.cpp` and `src/txlimit.cpp` for the PC, and `src/main.cpp` with the stand-ins in
+`test/stub/` (Arduino, radio, board):
 
 - 144 frames (3 remotes × 6 cases × K 56/7C/9A/00/FF, preamble 1/8/16/24) compared with the
   independent Python version `tools/lumaro_frame.py`;
@@ -125,4 +172,9 @@ For testing with the nRF24 listening at the same time, use `tools/bridge_console
   with a corrupted byte must fail the CRC;
 - the captured frame (remote 1, seq 60, C1 01) must give byte 11 = 51 / 77 / 95 on the three bands;
 - frequency list, K mapping, subset and survey-list parsing (`txplan`);
-- the captured remote frames in `tools/testdata/captured_frames.json` (see `tools/capture_frames.py`).
+- the captured remote frames in `tools/testdata/captured_frames.json` (see `tools/capture_frames.py`);
+- `txlimit`: strict numbers, checksum, power cap;
+- `test/cmd_test.cpp`, the commands as the ESP32 sends them: power cap, air-time cap, the budget
+  (`err busy`, retry time, nothing sent when refused), overlong and merged lines, the
+  `send/hold … SEQ*XX` form, strict numbers, `rxcfg` limits, `ver`, SoftDevice refusal, radio
+  timeout, a USB port that is open but not read.

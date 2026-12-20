@@ -795,3 +795,39 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
     confirmed at runtime). Still to check on the board: the settings page really holds `bank_0 = 1`, CRC 0.
   - Plan written to `docs/roadmap.md`: phase 1 UART update, phase 2 Home Assistant button / update entity, phase 3
     GitHub releases fetched by Home Assistant (the ESP32 never contacts GitHub).
+- **2026-12-20: Security audit fixes (#1–#16), firmware 2.0.0 for both boards.** A firmware audit (ASan/UBSan fuzzing of both parsers, source review of ESPHome 2026.12.1 and the Adafruit bootloader) found 16 points; all are fixed in 2.0.0 (see CHANGELOG.md). Findings worth keeping:
+  - **OTA (#1):** in ESPHome 2026.12.1 a bare `ota: - platform: esphome` only *offers* encryption
+    ("offered, plaintext accepted", `ota_esphome.cpp`); only `encryption:` defines
+    `USE_OTA_ENCRYPTION_REQUIRED` (`ota/__init__.py` `to_code`). Now `encryption: {}` (inherits the
+    api key). Checked in the build: `defines.h` has `USE_OTA_ENCRYPTION_REQUIRED`, the ELF contains
+    "Client does not support encryption" and no "plaintext accepted".
+  - **Captive portal (#2):** it auto-loads `ota.web_server` (plain `/update`). Removed. Without it
+    ESPHome warns that the AP is "not usable for configuration or monitoring"; the AP would still
+    have served the encrypted API/OTA at 192.168.4.1, but it was removed as well (decision: Wi-Fi
+    recovery over USB only, zero build warnings). The template still stops the build: its
+    `api_encryption_key` placeholder fails "Invalid key format".
+  - **Air time (#3):** longest legitimate commands: tap 140 + 600 ms (console maximum 3000 + 3000
+    ms); hold 10 000 ms + 600 ms B = 10.6 s; planner worst case 17 taps per lamp (PC simulation),
+    4 lamps = 68 taps ≈ 51 s on air in ≈ 61 s. ESP-paced continuous taps = 82 % duty, so no 60 s
+    budget below ~59 s would let every legitimate case through; hence 300 s per 600 s on the
+    nRF52840, plus 11 s per command, plus a 40 % token bucket on the ESP32 for buttons/actions.
+  - **Counter offset (#6):** counters are now synced to flash after each burst (at most every 5 s)
+    and `seq_boot_offset` is 32 (was 2), so a power cut cannot make the box reuse a counter it already
+    sent. Trade-off: it is **not known** whether the lamp checks counters. If it does, the original
+    remote may be ignored for up to 32 presses after a bridge reboot. To be verified in the lamp test.
+  - **Watchdog vs. bootloader (#7):** nRF52840 WDT: started by TASKS_START, no stop task, its
+    configuration locked until a reset; CONFIG.SLEEP / HALT choose run or pause while sleeping /
+    halted (Nordic PS, WDT chapter). The Adafruit nRF52 bootloader 0.6.0 (`bootloader.c`
+    `wait_for_events()`) reloads all 8 RR registers whenever `nrf_wdt_started()`, with the comment
+    "WDT cannot be disabled once started. It even last through NVIC soft reset". So whichever reset
+    types stop the WDT, the bootloader keeps feeding it in its DFU loop: double-tap reset and the
+    UF2 drive work with the WDT running (to be confirmed on the board, 60 s with the drive open).
+    Startup paths before that loop are short (`DFU_DBL_RESET_DELAY`, USB init). The application
+    feeds it from the first line of `setup()` (the 3 s wait for USB included). Chosen: 4 s, run while
+    sleeping, pause while halted by a debugger. The reset-behaviour table of the PS could not be
+    fetched (page too large); not needed for this conclusion.
+  - **SoftDevice (#16):** the info block at 0x3000 (magic 0x51B1E5DB at +4, size at +8): S140 6.1.1
+    reports size 0x26000 = our application start (selftest, 2026-12-19). The firmware now compares
+    the size with its own vector table address.
+  - Fuzzing after the fixes: command parser 150 s / 4.4 M inputs, ESP logic (incl. the new queue and
+    answer parsing) 101 s / 13.8 M inputs, ASan + UBSan, no findings.

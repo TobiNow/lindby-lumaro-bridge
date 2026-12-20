@@ -107,7 +107,8 @@ remote 1 (ID 2EA5, byte 12 F8), group 2, buttons "G2 ON" (05) / "G2 OFF" (14), 1
 Sent exactly as described above: preamble 8 × symbol 0, SFD, PHR, 15 MAC bytes with the band-dependent byte 11,
 on all 6 frequencies (2404, 2407, 2442, 2445, 2472, 2475), BLE 1M modulation (±250 kHz) with the radio's own 8-bit
 preamble in front, A block ~146 ms (17 rounds) + B block ~602 ms (70 rounds), round ≈ 8.6 ms, +8 dBm
-(the firmware's default has been 0 dBm since 2026-12-19; +8 dBm is still possible with `power 8`).
+(the firmware's default has been 0 dBm since 2026-12-19; since 2.0.0, 2026-12-20, 0 dBm is also
+the cap, set at build time).
 This confirms the frame format, the chip coding, the checksum rule (byte 11) and the CRC.
 
 ## Pairing (from the manual, not yet recorded)
@@ -125,6 +126,9 @@ in the lamp.
   pressed many times that day, so its counter was almost certainly past our D3–E0 → the lamp evidently accepts
   counters below the remote's latest one. Still possible: it drops a frame whose counter equals the previous
   one (repeat filter for the many frames of one tap) – our sender changes the counter on every tap anyway.
+  Not yet confirmed: whether the real remote still works right after the bridge has sent higher counters. If
+  the lamp does check counters, the original remote may be ignored for up to `seq_boot_offset` (32) presses
+  after a bridge reboot. To be verified in the lamp test.
 - Which parts are really needed (all 6 frequencies? both A and B blocks? the B block's length?) – to be
   narrowed down with `only <MHz>`, `ams` / `bms`.
 - Meaning of byte 12.
