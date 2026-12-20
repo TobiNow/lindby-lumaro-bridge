@@ -877,3 +877,53 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
     trip now ~15 ms, about 20 s for the whole image over USB. Over the 115 200 baud UART, a 150-character
     line takes ~13 ms, so the ESP32 should manage the image in roughly 30 s. Still to do: the ESP32 side
     (roadmap phase 1, step 4).
+- **2026-12-20: ESP32 bridge 2.1.0: the ESP32 installs the transmitter firmware over the UART (roadmap
+  phase 1, step 4).** Decisions (user): the image is built into the ESP32 firmware; the ESP32 installs
+  it automatically only when it is newer than the running transmitter firmware; reinstalls and
+  downgrades only from Home Assistant, never automatically; no signing for now; the API key (Noise PSK,
+  also required for OTA since 2.0.0) is accepted as the only protection: physical access to the box
+  allows flashing anyway.
+  - `gen_yaml.py` turns `tools/setup-gui/assets/transmitter.uf2` into `nrf_image.h` (byte array,
+    version, board, power cap, protocols from the image descriptor, CRC-32), reading the UF2 with the
+    same code as `tools/nrf_uart_update.py`. `tx_update.h` refuses to compile an image with another
+    UART protocol than the ESP32's (`static_assert`). Checked in the built `firmware.ota.bin`: the
+    87 296-byte image is in it (offset 0x13380). Flash use 11.4 %, RAM unchanged.
+  - Update state machine `txupd::Updater` (no ESPHome ids, PC-tested): `ver` → checks (`fwupdate 1`,
+    UART protocol of the image, size, power cap not above the transmitter's) → `fw info` (`: ok`, board,
+    `max`, `chunk`) → `fw begin` (answer timeout 2 s + 0.2 s per page for the erase) → `fw data` stop and
+    wait, 64 bytes per line (≤ 150 characters, lower-case hex), up to 5 sends per chunk; answers to
+    other offsets are ignored, so a late answer after a resend cannot skip or double a chunk → `fw end`
+    → `fw install` → wait for the banner (copy + the transmitter's 3 s USB wait), then `ver` every 3 s,
+    up to 30 s after the copy; success only if the reported version equals the built-in one.
+  - Decisions at every `ver`: equal → nothing; built-in newer → install (at most 3 automatic attempts
+    per ESP32 start, 30 s apart); transmitter newer → kept, protocol checked; no `fwupdate` (2.0.0) →
+    "install over USB once"; unreadable version → nothing. Versions compared numerically
+    (MAJOR.MINOR.PATCH, pre-release below release, build metadata ignored).
+  - Home Assistant: switch **Allow transmitter update** (off at start, off again after 2 min or after the
+    press) and button **Install built-in transmitter firmware**; text sensor **Transmitter update**,
+    sensor **Transmitter update progress** (steps of 5 %). Lamp commands: the queue is allowed to empty
+    first (up to 120 s), then nothing is sent; buttons/actions are refused and logged, the planner waits.
+  - Speed: ESPHome sleeps until the next scheduled event, so a script that loops "read, tick, delay
+    2 ms" while the update runs gives ~2 ms reaction without blocking the main loop; otherwise the UART
+    is still read every 20 ms. Simulated at 115 200 baud: 82 KB in 26.7 s, so ~28 s for the real image.
+  - PC test `firmware/esphome/test/tx_update_test.cpp`: the ESP32 side against the transmitter's own
+    `fwupdate.cpp` on the simulated flash, with main.cpp's line handling (checksum, 159-character limit,
+    lower-casing) and the flash erase stall. Passes: automatic update, next start "up to date", the
+    real built-in image reinstalled (it passes the transmitter's vector-table and descriptor checks),
+    every 37th line damaged (13 resends), every 53rd answer lost (9), every 41st answer 2.6 s late
+    (11), all three together (36); blocked bootloader (3 attempts, then none, manual still possible);
+    higher power cap and other protocol refused before anything is erased; reset mid-transfer (old
+    firmware keeps running, attempt 2 succeeds); dead or wrong version after the install; busy queue;
+    no answer at all. `check_frame.py` also checks that `lumaro-bridge.yaml` and `nrf_image.h` are up to
+    date (`gen_yaml.py --check`).
+  - Fuzzing (ASan + UBSan): the updater with random transmitter lines, `ver` lines, ticks (time wraps)
+    and manual starts, 4.4 M + 1.4 M runs (a seed with a complete update), invariants: only `ver`,
+    `fw info|begin|data|end|install|abort` are ever sent, every line ≤ 159 characters: no findings.
+    Found by review before that: `substr` past the end of a bare `err fw:` line would have thrown (an
+    abort on the ESP32); fixed.
+  - **On the hardware (2026-12-20):** ESP32 flashed with bridge 2.1.0 over USB (hash verified). Boot log:
+    `nRF52840 firmware 2.1.0, UART protocol 2`, `transmitter 2.1.0 = built-in 2.1.0: up to date` (no
+    automatic install, as intended). Manual reinstall from Home Assistant (switch on, button) over the
+    real UART with the Pro Micro wired: it ran through and the transmitter came back on 2.1.0 (user).
+    Lamp on/off from Home Assistant during the update did nothing (commands paused, as intended);
+    afterwards on/off worked normally.

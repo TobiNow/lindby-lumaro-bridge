@@ -15,9 +15,9 @@ the UF2 always recovers the board.
 
 ### Phase 1: UART update (nRF52840 + ESP32)
 
-Status: the nRF52840 side is done in transmitter 2.1.0 (steps 1–3; `fw` commands, PC tool
-`tools/nrf_uart_update.py`, see the transmitter README). Open: step 4 (the ESP32) and the hardware
-tests of step 5.
+Status: steps 1–4 are done: the nRF52840 side in transmitter 2.1.0 (`fw` commands, PC tool
+`tools/nrf_uart_update.py`), the ESP32 side in bridge 2.1.0 (built-in image, automatic update when
+it is newer, see the ESPHome README). Open: the hardware tests of step 5 over the real UART.
 
 1. Transfer protocol: `fw begin <size> <crc32> <version>`, numbered chunks with their own CRC,
    ack and retry, abort on timeout. Image header with magic, board, version and size; wrong or
@@ -36,8 +36,9 @@ tests of step 5.
 
 ### Phase 2: manual update from Home Assistant
 
-1. Entities: transmitter version, version available (built into the ESP32), button
-   **Update transmitter**, status (`sending 42 %`, `verifying`, `done`, `failed: …`).
+1. Done in bridge 2.1.0: **Transmitter firmware** (version), **Transmitter update** (status, also
+   names the built-in version), **Transmitter update progress**, and the button **Install built-in
+   transmitter firmware**, which only works while **Allow transmitter update** is on (2 minutes).
 2. Later: a native update entity, so the transmitter appears under **Settings → Updates** with
    Install and progress. It compares the running version with the one in the ESP32 build, so no
    internet is needed.

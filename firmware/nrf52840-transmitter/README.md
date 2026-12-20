@@ -129,8 +129,11 @@ python3 tools/nrf_uart_update.py /dev/serial/by-id/usb-Adafruit_Feather_nRF52840
     tools/setup-gui/assets/transmitter.uf2
 python3 tools/nrf_uart_update.py --check tools/setup-gui/assets/transmitter.uf2   # only show the image
 ```
-It needs pyserial (`pip install pyserial`; the Python of PlatformIO or ESPHome has it). The ESP32
-side (sending the image from Home Assistant) is the next step, see [docs/roadmap.md](../../docs/roadmap.md).
+It needs pyserial (`pip install pyserial`; the Python of PlatformIO or ESPHome has it).
+
+From the ESP32 (bridge 2.1.0 or later): the ESP32 firmware carries this firmware and installs it by
+itself when the transmitter runs an older version; reinstalls from Home Assistant. See
+[Transmitter firmware update](../esphome/README.md#transmitter-firmware-update).
 
 Not protected against: anyone who can write to the UART (physical access to the box, or a
 compromised ESP32) can install a firmware with a valid descriptor. The ESP32 itself only takes

@@ -176,6 +176,11 @@ Version 2.0.0 changes the link between the two boards (see [CHANGELOG.md](CHANGE
 Until both are updated, the ESP32 sends nothing and shows the reason in the diagnostic
 **Transmitter firmware** (and in its log). The learned remotes and the lamp states are kept.
 
+From bridge 2.1.0 on, the ESP32 firmware carries the transmitter firmware and installs it over the
+UART by itself when the transmitter runs an older version (transmitter 2.1.0 or later must be on
+it already; that one goes on over USB once). Later upgrades then only need the ESP32 update.
+Details: [firmware/esphome](firmware/esphome/README.md#transmitter-firmware-update).
+
 ### Use your own remote
 
 The box works with the remote that is already paired with your lamp: nothing new is paired. In
@@ -287,7 +292,7 @@ it open and use 3V3.
 | Path | Content |
 |---|---|
 | [docs/protocol.md](docs/protocol.md) | the protocol, short and clean |
-| [docs/roadmap.md](docs/roadmap.md) | planned: over-the-air updates for the nRF52840 |
+| [docs/roadmap.md](docs/roadmap.md) | over-the-air updates for the nRF52840: done over the UART from the ESP32; planned: update entity, GitHub releases |
 | [CHANGELOG.md](CHANGELOG.md) | versions of both firmwares, upgrade notes |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [LICENSES/](LICENSES) | third-party components, their licenses and required notices |
 | [docs/hardware.md](docs/hardware.md) | boards, wiring, what was ruled out and why |
@@ -297,7 +302,7 @@ it open and use 3V3.
 | [firmware/esphome](firmware/esphome) | ESPHome configuration for the ESP32-S3 (Wi-Fi, Home Assistant, nRF24 receiver, lamp slots and learning) |
 | [tools/setup-gui](tools/setup-gui) | setup wizard (Rust, egui): parts, flashing both boards, Wi-Fi, wiring, Home Assistant |
 | [tools/lumaro_frame.py](tools/lumaro_frame.py) | Python reference of the frame encoding |
-| [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames, the transmitter's command handling and limits, its firmware update, the ESP32's transmit queue |
+| [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames, the transmitter's command handling and limits, its firmware update, the ESP32's transmit queue and its transmitter update |
 | [tools/capture_frames.py](tools/capture_frames.py), [tools/testdata](tools/testdata) | captured remote frames (from the nRF24 logs) as test data |
 | [tools/bridge_console.py](tools/bridge_console.py) | test console: drives the nRF52840 while the nRF24 listens |
 | [tools/nrf_uart_update.py](tools/nrf_uart_update.py) | updates the nRF52840 transmitter (2.1.0 or later) over a serial line, without the UF2 drive |

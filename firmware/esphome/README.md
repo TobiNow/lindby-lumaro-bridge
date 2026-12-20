@@ -56,7 +56,9 @@ different groups (learn each with its own group ON button).
 | Lamp N resync, Lamp N state (no radio) (configuration) | correcting the state, see below |
 | Lamp N remote (diagnostic) | the learned remote of slot N (`2EA5 / F8, group 2`) or "not learned" |
 | Receiver connected, Receiver packets, Transmitter connected (diagnostic) | nRF24 set up and answering; packets received; nRF52840 answers (status every 30 s) |
-| Transmitter firmware (diagnostic) | the nRF52840's firmware and UART protocol, e.g. `2.0.0 (protocol 2)`, or why nothing is sent (`too old …`) |
+| Transmitter firmware (diagnostic) | the nRF52840's firmware and UART protocol, e.g. `2.1.0 (protocol 2)`, or why nothing is sent (`too old …`) |
+| Transmitter update, Transmitter update progress (diagnostic) | the update of the nRF52840 from the firmware built into the ESP32: `… up to date`, `updating …`, `transmitter updated to …`, `… failed: …`; progress in % |
+| Allow transmitter update, Install built-in transmitter firmware (configuration) | manual reinstall or downgrade of the transmitter, see [Transmitter firmware update](#transmitter-firmware-update) |
 | Simulate transmitter, Simulated line (configuration) | **only with the substitution `debug: "true"`** (otherwise internal, the switch always off): test without the nRF52840; the ESP32 answers its own commands, and a typed `rx id 2EA5 seq 79 group 2 code 05` line acts like a remote press |
 
 ## How the sliders work
@@ -158,6 +160,48 @@ confirmed. If the lamp does check counters, the original remote may be ignored f
 presses after a reboot of the box, until its own counter catches up. This will be verified in the
 lamp test.
 
+## Transmitter firmware update
+
+The nRF52840 transmitter firmware is **built into the ESP32 firmware**: `gen_yaml.py` turns
+`tools/setup-gui/assets/transmitter.uf2` into `nrf_image.h` (version, size, CRC-32 and the image),
+and `tx_update.h` installs it over the UART with the transmitter's `fw` commands
+([its README](../nrf52840-transmitter/README.md#update-over-the-uart)). So a new transmitter version
+reaches the box together with an ESP32 update, over USB or the encrypted, key-protected ESPHome
+OTA; nothing new can reach the transmitter without that key.
+
+- **Automatic:** whenever the transmitter reports its version (at the ESP32's start and after every
+  restart of the transmitter), the ESP32 compares it with the built-in one:
+  - same version: nothing happens;
+  - built-in newer: the ESP32 installs it, after checking that the transmitter can be updated over
+    the UART (`fwupdate 1` in `ver`, firmware 2.1.0 or later), that `fw info` says `ok`, the board,
+    that the image fits, and that its TX power cap is not higher than the running one's;
+  - transmitter newer: kept (no automatic downgrade); only its UART protocol is checked;
+  - transmitter older than 2.1.0: **Transmitter update** says to install the built-in version once
+    over USB (the UF2 drive).
+
+  At most 3 automatic attempts per start of the ESP32, 30 s apart.
+- **Manual:** turn on **Allow transmitter update** (configuration), then press **Install built-in
+  transmitter firmware** within 2 minutes. This installs the built-in version whatever the
+  transmitter runs (reinstall, downgrade, tests). The switch turns itself off after the press, and
+  after 2 minutes without one, so an automation or a stray click alone does nothing. All other
+  checks still apply.
+- **During the update** (about 30 s for the 87 KB image at 115 200 baud): the transmit queue first
+  sends what it holds, then lamp commands are paused. Buttons and actions are refused with
+  "transmitter update running" in the log; slider changes wait and are carried out afterwards.
+  **Transmitter update** shows the steps, **Transmitter update progress** the percentage, and the
+  log has every attempt and every repeated chunk. Each 64-byte chunk is answered before the next is
+  sent; a damaged or lost one is sent again (up to 5 times).
+- **Afterwards:** the transmitter restarts and the ESP32 asks `ver` until it reports the new
+  version (up to 30 s after the copy).
+- **If something fails:** before `fw install` the transmitter keeps running its old firmware
+  unchanged. If it doesn't answer after the install (e.g. a power cut during the copy, which takes a few seconds), it is
+  in its UF2 bootloader: unplug the RAW wire, connect USB, double-tap reset and copy
+  `transmitter.uf2` to the NICENANO drive.
+
+A new transmitter version is brought in by replacing `tools/setup-gui/assets/transmitter.uf2` and
+running `python3 gen_yaml.py`. `nrf_image.h` refuses to compile with an image that speaks another
+UART protocol than this ESP32 firmware.
+
 ## Setup
 
 1. `cp secrets.example.yaml secrets.yaml` and fill in Wi-Fi and keys (git ignores `secrets.yaml`).
@@ -216,6 +260,12 @@ with more than 2 remotes learned it switches between them every 250 ms.
 - `lumaro.h`: the line parser with lines in exactly the format the nRF52840 firmware prints, the
   lamp model and brightness scale (every step must come back unchanged from the light entity),
   group 0, timed holds, the slots, and the planner over every start/target combination;
+- `tx_update.h`: the transmitter update against the transmitter's own update code
+  (`fwupdate.cpp` on a simulated flash) over a simulated 115 200 baud line: automatic decisions
+  (newer, equal, older, 2.0.0, unreadable version), the manual reinstall of the real built-in
+  image, damaged, lost and late lines, a blocked bootloader (3 attempts, then none), a higher power
+  cap, a reset during the transfer, a transmitter that dies or reports another version after the
+  install, a busy queue; and that `nrf_image.h` matches the UF2;
 - `lumaro_rx.h`: the decoder against the Python decoder on 4000 recorded nRF24 packets
   (`test/rx_vectors.txt`), and an emulated nRF24 receiving frames built by the transmitter code:
   presses, echo, unknown remotes, holds (also with a lagging main-loop clock and a misread frame),
