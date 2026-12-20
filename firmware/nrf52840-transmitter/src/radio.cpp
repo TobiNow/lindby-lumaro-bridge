@@ -1,7 +1,10 @@
 #include "radio.h"
 
-#include <Arduino.h>
+#include "arduino_fw.h"
 #include <string.h>
+
+#include "board.h"
+#include "txlimit.h"
 
 // On-air packet of the nRF52 RADIO: [preamble 8 bit] [address] [payload, fixed length].
 //
@@ -16,6 +19,10 @@
 // The address is sent as one number, least significant bit first: BASE0 holds the low bytes
 // (the upper ones of BASE0 if BALEN < 4), PREFIX0 the top byte. Hence the bit reversal below.
 // The payload is sent MSB first (ENDIAN = Big), like our chip bytes.
+//
+// Every wait for a RADIO or CLOCK event has a timeout (CPU cycle counter). On a timeout the radio
+// is powered off and on again (that resets all its registers), set up again and left DISABLED;
+// the caller reports it ("err radio timeout") and fault() counts it.
 
 namespace radio {
 
@@ -27,21 +34,69 @@ static RxConfig rxc = {false, 0, {0}, lumaro::RX_BYTES, 5};
 static bool rxcSet = false;
 static bool rxOn = false;
 static uint16_t rxMhz = 0;
+static int8_t txDbm = 0;
+static uint32_t faults = 0;
 
-bool validPower(int dbm) {
-  static const int ok[] = {8, 7, 6, 5, 4, 3, 2, 0, -4, -8, -12, -16, -20, -40};
-  for (int v : ok) if (v == dbm) return true;
-  return false;
+bool validPower(int dbm) { return txlimit::validPower(dbm); }
+
+// the cap is enforced here too: anything above it (or not a chip step) becomes the cap
+void setPower(int8_t dbm) {
+  txDbm = (int8_t)txlimit::clampPower(dbm);
+  NRF_RADIO->TXPOWER = (uint8_t)txDbm;
 }
 
-void setPower(int8_t dbm) { NRF_RADIO->TXPOWER = (uint8_t)dbm; }
+int8_t power() { return txDbm; }
 
-static void disable() {
+uint32_t faultCount() { return faults; }
+
+// CPU cycle counter (DWT), 64 cycles per microsecond
+static void cycInit() {
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+static inline uint32_t cyc() { return DWT->CYCCNT; }
+
+// waits until the event register is set; false after `us` microseconds
+static bool waitEvent(volatile uint32_t &ev, uint32_t us) {
+  uint32_t t0 = cyc(), lim = us * 64;
+  while (!ev)
+    if (cyc() - t0 > lim) return false;
+  return true;
+}
+
+// timeouts (generous: ramp-up 40-140 us, the longest frame 236 bytes = 1.9 ms, RSSI 0.25 us,
+// crystal start ~0.4 ms)
+static const uint32_t T_DISABLE_US = 1000, T_READY_US = 1000, T_FRAME_US = 5000, T_RSSI_US = 100,
+                      T_HFCLK_US = 100000;
+
+static void baseConfig() {
+  NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
+  NRF_RADIO->MODECNF0 = (RADIO_MODECNF0_RU_Fast << RADIO_MODECNF0_RU_Pos) |
+                        (RADIO_MODECNF0_DTX_Center << RADIO_MODECNF0_DTX_Pos);
+  NRF_RADIO->CRCCNF = 0;                                    // no CRC (the frame has its own)
+  NRF_RADIO->TXADDRESS = 0;
+  NRF_RADIO->RXADDRESSES = 1;
+  setPower(txDbm);
+}
+
+// radio stuck: power cycle it (resets every RADIO register, state DISABLED), set it up again
+static void recover() {
+  faults++;
+  NRF_RADIO->SHORTS = 0;
+  NRF_RADIO->POWER = 0;
+  NRF_RADIO->POWER = 1;
+  baseConfig();
+  rxOn = false;
+}
+
+static bool disable() {
   NRF_RADIO->SHORTS = 0;
   NRF_RADIO->EVENTS_DISABLED = 0;
   NRF_RADIO->TASKS_DISABLE = 1;
-  while (!NRF_RADIO->EVENTS_DISABLED) {}
+  bool ok = waitEvent(NRF_RADIO->EVENTS_DISABLED, T_DISABLE_US);
   NRF_RADIO->EVENTS_DISABLED = 0;
+  if (!ok) recover();
+  return ok;
 }
 
 // first chip (MSB of bytes[0]) -> bit 0 of the address number
@@ -60,13 +115,6 @@ static void setAddress(const uint8_t *bytes, int n) {
   NRF_RADIO->BASE0 = base;
   NRF_RADIO->PREFIX0 = prefix;
 }
-
-// CPU cycle counter (DWT), 64 cycles per microsecond
-static void cycInit() {
-  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-}
-static inline uint32_t cyc() { return DWT->CYCCNT; }
 
 static void setPacket(int addrBytes, int payload) {
   NRF_RADIO->PCNF0 = 0;                                     // no S0 / LENGTH / S1, 8-bit preamble
@@ -91,21 +139,17 @@ void rxConfigure(const RxConfig &c) {
   rxcSet = true;
 }
 
-void init(int8_t dbm) {
+bool init(int8_t dbm) {
+  cycInit();
   // the radio needs the crystal oscillator (frequency accuracy)
   NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
   NRF_CLOCK->TASKS_HFCLKSTART = 1;
-  while (!NRF_CLOCK->EVENTS_HFCLKSTARTED) {}
-
+  bool clk = waitEvent(NRF_CLOCK->EVENTS_HFCLKSTARTED, T_HFCLK_US);
+  txDbm = (int8_t)txlimit::clampPower(dbm);
   NRF_RADIO->POWER = 1;
-  disable();
-  NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
-  NRF_RADIO->MODECNF0 = (RADIO_MODECNF0_RU_Fast << RADIO_MODECNF0_RU_Pos) |
-                        (RADIO_MODECNF0_DTX_Center << RADIO_MODECNF0_DTX_Pos);
-  NRF_RADIO->CRCCNF = 0;                                    // no CRC (the frame has its own)
-  NRF_RADIO->TXADDRESS = 0;
-  NRF_RADIO->RXADDRESSES = 1;
-  setPower(dbm);
+  bool ok = disable();
+  baseConfig();
+  return clk && ok;
 }
 
 static inline void minMax(uint32_t v, uint32_t &mn, uint32_t &mx, uint32_t &sum) {
@@ -122,7 +166,7 @@ BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs) {
   uint32_t base[MAX_SLOTS], prefix[MAX_SLOTS];
   for (int i = 0; i < n; i++) addressRegs(slots[i].chips, TX_ADDR_BYTES, base[i], prefix[i]);
   rxStop();
-  disable();
+  if (!disable()) { s.fault = true; return s; }
   cycInit();
   NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;   // sending: always BLE 1M
   setPacket(TX_ADDR_BYTES, chipBytes - TX_ADDR_BYTES);
@@ -141,9 +185,9 @@ BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs) {
       NRF_RADIO->EVENTS_DISABLED = 0;
       uint32_t t0 = cyc();
       NRF_RADIO->TASKS_TXEN = 1;                            // READY->START, END->DISABLE
-      while (!NRF_RADIO->EVENTS_READY) {}
+      if (!waitEvent(NRF_RADIO->EVENTS_READY, T_READY_US)) { s.fault = true; break; }
       uint32_t t1 = cyc();
-      while (!NRF_RADIO->EVENTS_DISABLED) {}
+      if (!waitEvent(NRF_RADIO->EVENTS_DISABLED, T_FRAME_US)) { s.fault = true; break; }
       uint32_t t2 = cyc();
       minMax((t1 - t0) / 64, s.rampMin, s.rampMax, s.rampSum);
       minMax((t2 - t0) / 64, s.frameMin, s.frameMax, s.frameSum);
@@ -152,15 +196,18 @@ BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs) {
       lastStart = t0;
       s.frames++;
     }
+    if (s.fault) break;
     s.rounds++;
+    board::wdtFeed();
   } while (micros() - start < durationUs);
   s.us = micros() - start;
   NRF_RADIO->SHORTS = 0;
+  if (s.fault) recover();                                  // stops any transmission, radio DISABLED
   return s;
 }
 
 void rxStart(uint16_t mhz) {
-  disable();
+  if (!disable()) return;
   if (!rxcSet) {
     lumaro::rxSync(rxc.sync);
     rxcSet = true;
@@ -176,9 +223,9 @@ void rxStart(uint16_t mhz) {
   setAddress(sync, sl);
   NRF_RADIO->FREQUENCY = mhz - 2400;
   NRF_RADIO->PACKETPTR = (uint32_t)rxBuf;
-  // keep receiving: after each packet start again at once; measure RSSI at the address match
-  NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_START_Msk |
-                      RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
+  // after a packet the radio waits in RXIDLE (no END->START short), so the buffer cannot change
+  // while rxPoll copies it; rxPoll starts the next packet. Measure RSSI at the address match.
+  NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
   NRF_RADIO->EVENTS_END = 0;
   NRF_RADIO->TASKS_RXEN = 1;
   rxOn = true;
@@ -198,37 +245,42 @@ uint16_t rxFreq() { return rxOn ? rxMhz : 0; }
 bool rxPoll(uint8_t out[RX_MAX_BYTES], int &rssiDbm) {
   if (!rxOn || !NRF_RADIO->EVENTS_END) return false;
   NRF_RADIO->EVENTS_END = 0;
-  // the radio only writes the buffer again after the next 40-chip sync match (the next real
-  // frame on this frequency comes ~8 ms later), so copying right away is safe in practice
+  // the radio is in RXIDLE now and does not write rxBuf until the next START: copy, then listen on
+  // (the remote repeats every frame on a frequency every ~8 ms, the loop polls every ~1 ms)
   memcpy(out, rxBuf, rxc.len);
   rssiDbm = -(int)NRF_RADIO->RSSISAMPLE;
+  NRF_RADIO->TASKS_START = 1;
   return true;
 }
 
+// -1000 if the RSSI measurement does not finish (radio recovered; callers stop)
+static const int RSSI_FAULT = -1000;
 static int rssiNow() {
   NRF_RADIO->EVENTS_RSSIEND = 0;
   NRF_RADIO->TASKS_RSSISTART = 1;
-  while (!NRF_RADIO->EVENTS_RSSIEND) {}
+  if (!waitEvent(NRF_RADIO->EVENTS_RSSIEND, T_RSSI_US)) { recover(); return RSSI_FAULT; }
   return -(int)NRF_RADIO->RSSISAMPLE;
 }
 
-void rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm) {
+bool rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm) {
   rxStop();
-  disable();
+  if (!disable()) return false;
   NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
   setPacket(5, RX_MAX_BYTES);
   NRF_RADIO->PACKETPTR = (uint32_t)rxBuf;
   for (int i = 0; i < n; i++) {
-    disable();
+    board::wdtFeed();
+    if (!disable()) return false;
     NRF_RADIO->FREQUENCY = st[i].mhz - 2400;
     NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk;
     NRF_RADIO->EVENTS_READY = 0;
     NRF_RADIO->TASKS_RXEN = 1;
-    while (!NRF_RADIO->EVENTS_READY) {}
+    if (!waitEvent(NRF_RADIO->EVENTS_READY, T_READY_US)) { recover(); return false; }
     delayMicroseconds(20);                                  // let the receiver settle
     uint32_t t0 = micros();
     while (micros() - t0 < dwellUs) {
       int v = rssiNow();
+      if (v == RSSI_FAULT) return false;
       if (v > st[i].maxDbm) st[i].maxDbm = v;
       st[i].sum += v;
       st[i].n++;
@@ -236,12 +288,13 @@ void rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm) {
     }
     yield();
   }
-  disable();
+  return disable();
 }
 
 int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32_t &samples) {
+  samples = 0;
   rxStop();
-  disable();
+  if (!disable()) return -1;
   cycInit();
   NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
   setPacket(5, RX_MAX_BYTES);
@@ -250,17 +303,17 @@ int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32
   NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk;
   NRF_RADIO->EVENTS_READY = 0;
   NRF_RADIO->TASKS_RXEN = 1;
-  while (!NRF_RADIO->EVENTS_READY) {}
+  if (!waitEvent(NRF_RADIO->EVENTS_READY, T_READY_US)) { recover(); return -1; }
   delayMicroseconds(20);
   int n = 0;
   bool in = false;
   uint32_t bStart = 0, lastHot = 0;
   int bMax = -200;
-  samples = 0;
   uint32_t c0 = cyc(), lastYield = 0;
   const uint32_t endUs = ms * 1000;
   for (;;) {
     int v = rssiNow();
+    if (v == RSSI_FAULT) return -1;
     uint32_t t = (cyc() - c0) / 64;                         // us since start (wraps after 67 s)
     samples++;
     if (v >= thrDbm) {
@@ -269,13 +322,13 @@ int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32
       lastHot = t;
     } else if (in && t - lastHot > 30) {
       in = false;
-      if (n < maxN) out[n++] = {bStart, (uint16_t)min<uint32_t>(lastHot - bStart + 1, 65535), (int8_t)bMax};
+      if (n < maxN) out[n++] = {bStart, (uint16_t)(lastHot - bStart + 1 < 65535u ? lastHot - bStart + 1 : 65535u), (int8_t)bMax};
     }
     if (t >= endUs) break;
-    if (!in && t - lastYield > 100000) { lastYield = t; yield(); }   // keep USB alive, only between bursts
+    if (!in && t - lastYield > 100000) { lastYield = t; board::wdtFeed(); yield(); }   // USB, only between bursts
+    if (t - lastYield > 1000000) { lastYield = t; board::wdtFeed(); }    // a "burst" longer than 1 s
   }
-  disable();
-  return n;
+  return disable() ? n : -1;
 }
 
 BleStats bleTest(uint8_t ch, uint32_t ms) {
@@ -283,7 +336,7 @@ BleStats bleTest(uint8_t ch, uint32_t ms) {
   BleStats s = {};
   s.rssiMax = -200;
   rxStop();
-  disable();
+  if (!disable()) { s.fault = true; return s; }
   NRF_RADIO->MODE = RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos;
   NRF_RADIO->PCNF0 = (1 << RADIO_PCNF0_S0LEN_Pos) | (8 << RADIO_PCNF0_LFLEN_Pos) |
                      (RADIO_PCNF0_PLEN_8bit << RADIO_PCNF0_PLEN_Pos);
@@ -305,6 +358,7 @@ BleStats bleTest(uint8_t ch, uint32_t ms) {
   NRF_RADIO->TASKS_RXEN = 1;
   uint32_t t0 = millis();
   while (millis() - t0 < ms) {
+    board::wdtFeed();
     if (!NRF_RADIO->EVENTS_END) { yield(); continue; }
     NRF_RADIO->EVENTS_END = 0;
     if (!NRF_RADIO->CRCSTATUS) { s.crcErr++; continue; }
@@ -321,7 +375,7 @@ BleStats bleTest(uint8_t ch, uint32_t ms) {
       s.nAddr++;
     }
   }
-  disable();
+  if (!disable()) s.fault = true;
   NRF_RADIO->CRCCNF = 0;
   return s;
 }

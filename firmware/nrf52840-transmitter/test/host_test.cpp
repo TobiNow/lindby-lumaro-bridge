@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/lumaro_frame.h"
+#include "../src/txlimit.h"
 #include "../src/txplan.h"
 using namespace lumaro;
 
@@ -162,6 +163,40 @@ static void txplanTests() {
   fprintf(stderr, "txplan tests: %s\n", fails == before ? "ok" : "FAIL");
 }
 
+static void txlimitTests() {
+  int before = fails;
+  using namespace txlimit;
+  long v;
+  // strict numbers: digits of the base only
+  CHECK(parseNum("7b", 16, 0, 255, v) && v == 0x7B && parseNum("2404", 10, 2400, 2483, v) && v == 2404, "plain");
+  CHECK(parseNum("-40", 10, -40, 8, v) && v == -40, "negative decimal");
+  CHECK(!parseNum("0x12", 16, 0, 0xFFFF, v) && !parseNum("+5", 16, 0, 255, v) && !parseNum(" 5", 16, 0, 255, v) &&
+            !parseNum("-5", 16, -255, 255, v) && !parseNum("5 ", 10, 0, 9, v) && !parseNum("", 10, 0, 9, v) &&
+            !parseNum("-", 10, -9, 9, v) && !parseNum("1234567890", 10, 0, 2000000000, v) &&
+            !parseNum(nullptr, 10, 0, 9, v),
+        "refused: 0x, +, spaces, sign in hex, empty, too long");
+  CHECK(!parseNum("256", 10, 0, 255, v), "range");
+  // checksum
+  char l1[] = "send 14 2 5F29 F4 7B*3C";
+  uint8_t x = checksum("send 14 2 5F29 F4 7B", 20);
+  snprintf(l1 + 21, 3, "%02X", x);
+  CHECK(stripChecksum(l1) == 1 && !strcmp(l1, "send 14 2 5F29 F4 7B"), "checksum ok: %s", l1);
+  char l2[] = "send 14 2 5F29 F4 7B*00";
+  if (x == 0) l2[22] = '1';
+  CHECK(stripChecksum(l2) == -1, "wrong checksum");
+  char l3[] = "status", l4[] = "status*1", l5[] = "status*1g", l6[] = "status*123";
+  CHECK(stripChecksum(l3) == 0 && stripChecksum(l4) == -1 && stripChecksum(l5) == -1 && stripChecksum(l6) == -1,
+        "none / malformed");
+  // power cap (default build: 0 dBm)
+  char pl[64];
+  powerList(pl, sizeof pl);
+  CHECK(TX_POWER_CAP_DBM == 0 && !strcmp(pl, "0 -4 -8 -12 -16 -20 -40"), "power list %s", pl);
+  CHECK(!validPower(8) && !validPower(2) && validPower(0) && !validPower(1) && clampPower(8) == 0, "power cap");
+  CHECK(plannedAirMs(140, 600, 10000) <= AIR_CMD_MAX_MS && plannedAirMs(140, 3000, 10000) > AIR_CMD_MAX_MS,
+        "longest legitimate command fits the cap, 10 s + 3 s B does not");
+  fprintf(stderr, "txlimit tests: %s\n", fails == before ? "ok" : "FAIL");
+}
+
 int main() {
   const Remote rs[] = {{{0x2E, 0xA5}, 0xF8}, {{0x5F, 0x29}, 0xF4}, {{0x12, 0x34}, 0xF8}};
   const unsigned cases[][4] = {{0x7A, 2, 0x14, 0x14}, {0x7A, 2, 0x14, 0x00}, {0x00, 0, 0x01, 0x01},
@@ -185,5 +220,6 @@ int main() {
   int rxBad = rxTests();
   bandTests();
   txplanTests();
+  txlimitTests();
   return (rxBad || fails) ? 1 : 0;
 }

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "lumaro_frame.h"
+#include "txlimit.h"
 
 namespace txplan {
 
@@ -21,9 +22,7 @@ static bool parseUInt(const char *s, const char *end, int base, long lo, long hi
   if (n >= (int)sizeof tmp) return false;
   memcpy(tmp, s, n);
   tmp[n] = 0;
-  char *e;
-  v = strtol(tmp, &e, base);
-  return *e == 0 && v >= lo && v <= hi;
+  return txlimit::parseNum(tmp, base, lo, hi, v);    // digits of the base only
 }
 
 bool parseChan(const char *tok, Chan &c) {

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """All PC tests:
-  1. builds the firmware's frame code (and txplan) for the PC and compares every frame it prints
-     with lumaro_frame.py (all three band constants K, several preamble lengths); the C++ self
-     tests (receive path, K, captured 51/77/95 frame, frequency list / subset / survey parsing)
-     run in the same program
+  1. builds the firmware's frame code (and txplan, txlimit) for the PC and compares every frame it
+     prints with lumaro_frame.py (all three band constants K, several preamble lengths); the C++
+     self tests (receive path, K, captured 51/77/95 frame, frequency list / subset / survey
+     parsing, strict numbers, checksum, power cap) run in the same program; then the command test
+     (firmware/nrf52840-transmitter/test/cmd_test.cpp: main.cpp with stubs: power cap, air-time
+     cap and budget, overlong lines, the "send ... SEQ*XX" line, ver, SoftDevice refusal)
   2. the ESPHome header test (firmware/esphome/test/lumaro_h_test.cpp)
   3. captured remote frames (tools/testdata/captured_frames.json, see capture_frames.py), plus a
      negative test: the same check with one constant for all bands must fail
@@ -27,18 +29,25 @@ KNOWN = ("2EA5", 0xF8, (0x7A, 2, 0x14, 0x14), 0x9A, "0027AB0B292EA57A02141417F84
 def cpp_frames():
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "host_test")
-        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-o", exe,
-                        os.path.join(FW, "test", "host_test.cpp"),
-                        os.path.join(FW, "src", "lumaro_frame.cpp"),
-                        os.path.join(FW, "src", "txplan.cpp")], check=True)
+        src = [os.path.join(FW, "src", f) for f in ("lumaro_frame.cpp", "txplan.cpp", "txlimit.cpp")]
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-o", exe,
+                        os.path.join(FW, "test", "host_test.cpp"), *src], check=True)
         res = subprocess.run([exe], capture_output=True, text=True)
+        cmd = os.path.join(d, "cmd_test")
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror",
+                        "-I" + os.path.join(FW, "test", "stub"), "-I" + os.path.join(FW, "src"), "-o", cmd,
+                        os.path.join(FW, "test", "cmd_test.cpp"), os.path.join(FW, "test", "stub", "hw_stub.cpp"),
+                        *src], check=True)
+        res_cmd = subprocess.run([cmd], capture_output=True, text=True)
+        res.stderr += res_cmd.stderr
+        res.returncode |= res_cmd.returncode
         esp = os.path.join(d, "lumaro_h_test")
-        subprocess.run(["g++", "-std=c++17", "-Wall", "-o", esp,
+        subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-o", esp,
                         os.path.join(HERE, "..", "firmware", "esphome", "test", "lumaro_h_test.cpp")], check=True)
         res_esp = subprocess.run([esp], capture_output=True, text=True)
         rx = os.path.join(d, "lumaro_rx_test")
         esp_test = os.path.join(HERE, "..", "firmware", "esphome", "test")
-        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-o", rx,
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-o", rx,
                         os.path.join(esp_test, "lumaro_rx_test.cpp"), os.path.join(FW, "src", "lumaro_frame.cpp")],
                        check=True)
         res_rx = subprocess.run([rx], capture_output=True, text=True, cwd=esp_test)

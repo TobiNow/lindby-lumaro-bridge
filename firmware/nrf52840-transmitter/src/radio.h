@@ -24,14 +24,20 @@ struct BurstStats {
   uint32_t rampMin, rampMax, rampSum;     // sums in us over all frames
   uint32_t frameMin, frameMax, frameSum;
   uint32_t slotMin, slotMax, slotSum;     // over frames - 1 gaps
+  bool fault;                             // a radio event timed out: burst stopped, radio reset
 };
 
+// TX power: only the chip's steps up to txlimit::TX_POWER_CAP_DBM are valid; setPower() turns
+// anything else into the cap.
 bool validPower(int dbm);
-void init(int8_t dbm);
+bool init(int8_t dbm);                     // false if the crystal or the radio did not respond
 void setPower(int8_t dbm);
+int8_t power();                            // the power actually set
+uint32_t faultCount();                     // radio timeouts (each one: radio power-cycled)
 
 // Sends one frame per slot in turn, back to back, until durationUs has passed; always finishes
-// the current round. Each slot's chip stream: the first 4 bytes go out as the radio address, the
+// the current round. Feeds the watchdog after every round. On a radio timeout it stops at once
+// (fault = true). Each slot's chip stream: the first 4 bytes go out as the radio address, the
 // rest as payload. Stops receiving first; call rxStart() again afterwards if wanted.
 BurstStats burst(const Slot *slots, int n, int chipBytes, uint32_t durationUs);
 
@@ -57,13 +63,13 @@ bool rxPoll(uint8_t out[RX_MAX_BYTES], int &rssiDbm);
 // Signal level: one pass over the frequencies, dwellUs each (RX state, RSSI sampled continuously,
 // independent of any sync pattern). Per frequency: max dBm, sum and count of samples, samples >= hotDbm.
 struct RssiStat { uint16_t mhz; int maxDbm; int32_t sum; uint32_t n; uint32_t hot; };
-void rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm);
+bool rssiPass(RssiStat *st, int n, uint32_t dwellUs, int hotDbm);   // false: radio timeout
 
 // Energy bursts on one frequency: RSSI sampled back to back for ms milliseconds; a burst starts at a
 // sample >= thrDbm and ends 30 us after the last such sample. Times from the CPU cycle counter.
 struct Burst { uint32_t startUs; uint16_t lenUs; int8_t maxDbm; };
 constexpr int MAX_BURSTS = 3000;
-int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32_t &samples);
+int burstLog(uint16_t mhz, uint32_t ms, int thrDbm, Burst *out, int maxN, uint32_t &samples);  // -1: radio timeout
 
 // Standard BLE advertising receiver (access address 8E89BED6, 24-bit CRC, whitening) on channel
 // 37/38/39 for ms milliseconds: proves the receive mechanics with packets of known format.
@@ -74,6 +80,7 @@ struct BleStats {
   uint8_t addr[8][6];     // distinct advertiser addresses (first 8), as sent (little endian)
   int8_t rssi[8];
   uint8_t type[8];        // PDU type (low 4 bits of the header)
+  bool fault;             // radio timeout
 };
 BleStats bleTest(uint8_t channel, uint32_t ms);
 
