@@ -500,7 +500,7 @@ impl App {
             ui.label("More:");
             ui.hyperlink_to("README and documentation", REPO);
         });
-        ui.label(RichText::new(format!("The fallback hotspot \"Lumaro Bridge Fallback\" (if the Wi-Fi is unreachable) has the password {}.", self.secrets.fallback_password)).weak());
+        ui.label(RichText::new("To change the Wi-Fi later, run this tool again and flash the ESP32 over USB.").weak());
     }
 }
 

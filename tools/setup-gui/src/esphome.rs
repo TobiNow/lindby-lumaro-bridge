@@ -105,7 +105,8 @@ mod tests {
             assert!(yaml.contains(&format!("  {k}: ")), "substitution {k} missing");
         }
         assert!(yaml.contains("} else if (${default_remote_id} != 0) {"));
-        for key in ["wifi_ssid", "wifi_password", "fallback_password", "api_encryption_key"] {
+        assert!(!yaml.contains("fallback_password") && !yaml.contains("\n  ap:"), "no fallback hotspot");
+        for key in ["wifi_ssid", "wifi_password", "api_encryption_key"] {
             assert!(yaml.contains(&format!("!secret {key}")), "secret {key} missing");
         }
         for (name, _) in &FILES[1..] {

@@ -174,16 +174,14 @@ api:
             slot: !lambda "return lamp;"
 
 ota:
-  - platform: esphome       # encrypted with the api key
+  - platform: esphome
+    # encryption REQUIRED (key = the api key above): uploads without the key are refused
+    encryption: {}
 
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  ap:
-    ssid: "Lumaro Bridge Fallback"
-    password: !secret fallback_password
-
-captive_portal:
+  # no fallback hotspot and no captive portal: to change the Wi-Fi, reflash over USB (see README)
 
 uart:
   id: nrf

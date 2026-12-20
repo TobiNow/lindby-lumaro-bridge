@@ -8,7 +8,6 @@ use std::path::Path;
 pub struct Secrets {
     pub ssid: String,
     pub password: String,
-    pub fallback_password: String,
     pub api_key: String,
 }
 
@@ -70,20 +69,14 @@ impl Secrets {
         if self.api_key.is_empty() {
             self.api_key = base64(&crate::sys::random_bytes(32));
         }
-        if self.fallback_password.len() < 8 {
-            const A: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            self.fallback_password =
-                crate::sys::random_bytes(16).iter().map(|b| A[*b as usize % A.len()] as char).collect();
-        }
     }
 
     pub fn to_yaml(&self) -> String {
         format!(
             "# Written by lumaro-setup. Keep this file private.\n\
-             wifi_ssid: {}\nwifi_password: {}\nfallback_password: {}\napi_encryption_key: {}\n",
+             wifi_ssid: {}\nwifi_password: {}\napi_encryption_key: {}\n",
             quote(&self.ssid),
             quote(&self.password),
-            quote(&self.fallback_password),
             quote(&self.api_key)
         )
     }
@@ -96,7 +89,6 @@ impl Secrets {
             match k.trim() {
                 "wifi_ssid" => s.ssid = v,
                 "wifi_password" => s.password = v,
-                "fallback_password" => s.fallback_password = v,
                 "api_encryption_key" => s.api_key = v,
                 _ => {}
             }
@@ -157,11 +149,10 @@ mod tests {
         };
         s.fill_keys();
         assert_eq!(s.api_key.len(), 44);
-        assert!(s.fallback_password.len() >= 8);
         let t = Secrets::from_yaml(&s.to_yaml());
         assert_eq!(t.ssid, s.ssid);
         assert_eq!(t.password, s.password);
         assert_eq!(t.api_key, s.api_key);
-        assert_eq!(t.fallback_password, s.fallback_password);
+        assert!(!s.to_yaml().contains("fallback_password"));
     }
 }
