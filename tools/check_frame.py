@@ -7,7 +7,9 @@
      (firmware/nrf52840-transmitter/test/cmd_test.cpp: main.cpp with stubs: power cap, air-time
      cap and budget, overlong lines, the "send ... SEQ*XX" line, ver, SoftDevice refusal, firmware
      update) and the firmware update test (test/fwupdate_test.cpp: simulated flash, power cuts)
-  2. the ESPHome header test (firmware/esphome/test/lumaro_h_test.cpp)
+  2. the ESPHome header tests (firmware/esphome/test/lumaro_h_test.cpp, lumaro_rx_test.cpp, and
+     tx_update_test.cpp: the ESP32's transmitter update against the transmitter's own update code),
+     and that lumaro-bridge.yaml / nrf_image.h are what gen_yaml.py makes of it and of the UF2
   3. captured remote frames (tools/testdata/captured_frames.json, see capture_frames.py), plus a
      negative test: the same check with one constant for all bands must fail
   python3 tools/check_frame.py
@@ -60,12 +62,21 @@ def cpp_frames():
         res_rx = subprocess.run([rx], capture_output=True, text=True, cwd=esp_test)
         res_esp.stdout += res_rx.stdout
         res_esp.returncode |= res_rx.returncode
+        upd = os.path.join(d, "tx_update_test")
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + os.path.join(FW, "src"),
+                        "-I" + os.path.join(FW, "test"), "-o", upd, os.path.join(esp_test, "tx_update_test.cpp"),
+                        *src[2:]], check=True)
+        res_upd = subprocess.run([upd], capture_output=True, text=True)
+        gen = subprocess.run([sys.executable, os.path.join(HERE, "..", "firmware", "esphome", "gen_yaml.py"), "--check"],
+                             capture_output=True, text=True)
+        res_esp.stdout += "\n" + res_upd.stdout + gen.stdout + gen.stderr
+        res_esp.returncode |= res_upd.returncode | gen.returncode
     return res, res_esp
 
 
 def main():
     res, res_esp = cpp_frames()
-    print("== ESPHome header (lumaro.h)")
+    print("== ESPHome headers (lumaro.h, lumaro_rx.h, tx_update.h) and generated files")
     print(res_esp.stdout.strip())
     print("== nRF52840 firmware code (C++ self tests)")
     print(res.stderr.strip())

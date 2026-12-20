@@ -14,6 +14,8 @@ const FILES: &[(&str, &str)] = &[
     ("lumaro.h", include_str!("../../../firmware/esphome/lumaro.h")),
     ("lumaro_rx.h", include_str!("../../../firmware/esphome/lumaro_rx.h")),
     ("nrf24_esp.h", include_str!("../../../firmware/esphome/nrf24_esp.h")),
+    ("nrf_image.h", include_str!("../../../firmware/esphome/nrf_image.h")),
+    ("tx_update.h", include_str!("../../../firmware/esphome/tx_update.h")),
 ];
 
 /// Overrides of the YAML's substitutions for other people's boxes.
