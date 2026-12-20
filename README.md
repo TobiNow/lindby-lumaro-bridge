@@ -261,6 +261,7 @@ it open and use 3V3.
 | Path | Content |
 |---|---|
 | [docs/protocol.md](docs/protocol.md) | the protocol, short and clean |
+| [docs/roadmap.md](docs/roadmap.md) | planned: over-the-air updates for the nRF52840 |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [LICENSES/](LICENSES) | third-party components, their licenses and required notices |
 | [docs/hardware.md](docs/hardware.md) | boards, wiring, what was ruled out and why |
 | [docs/research-log.md](docs/research-log.md) | the full reverse-engineering log with evidence |

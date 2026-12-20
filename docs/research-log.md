@@ -5,7 +5,7 @@ Goal: record and decode the 2.4 GHz protocol of the Lindby **Lumaro** track-ligh
 16 MHz crystal), so it can later be cloned (CC2500 + ESPHome, like
 [lindby-velua-rf-bridge](https://github.com/HenrikBiscuit/lindby-velua-rf-bridge)).
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 > **Raw logs are not published.** Paths like `logs/device-monitor-….log` below refer to the author's
 > local serial captures (`logs/` and `*.log` are in `.gitignore`). The findings from them are written out
@@ -774,3 +774,24 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
   - **Open, for the author:** git history still has the university e-mail as author and the ESP32 USB serial in
     old commits (history rewrite prepared, not run); the ESPHome `default_remote_id` is still `0x2EA5`
     (proposal: `0x0000`).
+- **2026-12-20: Can the nRF52840 be updated over the UART? Bootloader source check.** The board's bootloader is
+  Adafruit_nRF52_Bootloader **0.6.0** (nice!nano build, `INFO_UF2.TXT`, see 2026-12-18), source read at tag 0.6.0
+  (`42d9d9f`). Three options checked:
+  - **(a) Bootloader serial DFU on the UART pins: no.** The UART driver is only compiled for the nRF52832
+    (`Makefile` "UART or USB Serial", `ifeq ($(MCU_SUB_VARIANT),nrf52)`); on chips with USB the serial DFU goes
+    over USB CDC only (`hci_slip.c`: `#ifdef NRF_USBD` → `tud_cdc_write_char`). The nice!nano `board.h` defines no
+    UART pins.
+  - **(b) Hand a new image to the bootloader for the next start: no.** Built single-bank (`dfu_single_bank.c`);
+    bank 1 is only used for SoftDevice/bootloader updates, copied via MBR commands. No path installs an app from a
+    staging area.
+  - **(c) The app updates itself: yes.** The bootloader treats the app as valid if the first two words at 0x26000
+    are not erased and `bank_0 == BANK_VALID_APP`; the CRC is skipped when `bank_0_crc == 0`
+    (`bootloader.c` `bootloader_app_is_valid`), and UF2 flashing stores CRC 0 (`msc_uf2.c`, `update_status`
+    zeroed). So the app can replace itself without touching the settings page (0xFF000) or the bootloader
+    (0xF4000). Erasing the vector-table page first and writing it last makes an interrupted copy leave the board in
+    the bootloader (UF2 drive) instead of a broken app. Double-tap reset is handled by the bootloader before it
+    starts the app, so USB recovery always works. UF2 app space 0x26000–0xAD000, ours ends at 0x38B00: room for a
+    staging copy. Our app drives the RADIO directly, so the SoftDevice is off and NVMC can be used directly (to be
+    confirmed at runtime). Still to check on the board: the settings page really holds `bank_0 = 1`, CRC 0.
+  - Plan written to `docs/roadmap.md`: phase 1 UART update, phase 2 Home Assistant button / update entity, phase 3
+    GitHub releases fetched by Home Assistant (the ESP32 never contacts GitHub).

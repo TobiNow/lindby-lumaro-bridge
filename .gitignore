@@ -1,3 +1,6 @@
+# local notes, not published
+notes/
+
 # secrets and local configuration (Wi-Fi, API keys)
 secrets.yaml
 *.secret.yaml
