@@ -4,6 +4,22 @@ Both firmwares have their own version: the nRF52840 transmitter (`ver`, `txlimit
 ESP32 bridge (`esphome: project: version` in `gen_yaml.py`). The bridge checks the transmitter's
 UART protocol at start.
 
+## nRF52840 transmitter 2.1.0 (2026-12-20): update over the UART
+
+The ESP32 bridge stays at 2.0.0 (it works with transmitter 2.1.0; UART protocol unchanged, 2).
+
+- Firmware update over the serial line: `fw info | begin | data | end | install | abort`
+  (`src/fwupdate.h`). The image goes into a staging area first and is checked whole (CRC-32,
+  vector table, image descriptor: board, version, TX power cap not above the running one) before
+  the firmware is replaced. The copy runs from RAM; an interruption leaves the board in its UF2
+  bootloader (USB recovery). Sending is refused while an update is open.
+- Every build carries an image descriptor (board, version, power cap, protocols).
+- `ver` ends in `fwupdate 1`.
+- `tools/nrf_uart_update.py`: sends a UF2 or BIN over a serial port (USB or the UART).
+- Install 2.1.0 once over USB; later versions can come over the UART.
+- `tools/setup-gui/assets/transmitter.uf2`: SHA-256
+  `0a95b62e645412ee0dfb75a42e891bbdc4f09e4c760049bce3de1fdc4427cb18` (same toolchain as 2.0.0).
+
 ## 2.0.0 (2026-12-20): security and robustness fixes
 
 **Upgrade: flash both boards** (UART line format changed, see README → "Upgrading from an

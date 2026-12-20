@@ -297,9 +297,10 @@ it open and use 3V3.
 | [firmware/esphome](firmware/esphome) | ESPHome configuration for the ESP32-S3 (Wi-Fi, Home Assistant, nRF24 receiver, lamp slots and learning) |
 | [tools/setup-gui](tools/setup-gui) | setup wizard (Rust, egui): parts, flashing both boards, Wi-Fi, wiring, Home Assistant |
 | [tools/lumaro_frame.py](tools/lumaro_frame.py) | Python reference of the frame encoding |
-| [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames, the transmitter's command handling and limits, the ESP32's transmit queue |
+| [tools/check_frame.py](tools/check_frame.py) | all PC tests: firmware frame code vs. the Python reference, receive self test, captured frames, the transmitter's command handling and limits, its firmware update, the ESP32's transmit queue |
 | [tools/capture_frames.py](tools/capture_frames.py), [tools/testdata](tools/testdata) | captured remote frames (from the nRF24 logs) as test data |
 | [tools/bridge_console.py](tools/bridge_console.py) | test console: drives the nRF52840 while the nRF24 listens |
+| [tools/nrf_uart_update.py](tools/nrf_uart_update.py) | updates the nRF52840 transmitter (2.1.0 or later) over a serial line, without the UF2 drive |
 | [tools/send_test.py](tools/send_test.py) | send test: `on` / `off` (G2 ON / OFF) etc. from the command line via the nRF52840 |
 | [tools/rx_diag.py](tools/rx_diag.py) | receive diagnostics for the nRF52840 (bursts, scan, chips, bletest); result: the nRF52840 cannot receive the remote, the nRF24 does that |
 | [tools/nrf24-scanner](tools/nrf24-scanner) | ESP32-S3 + nRF24 research receiver firmware and the decoding scripts (the box itself runs ESPHome) |

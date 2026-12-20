@@ -831,3 +831,49 @@ cd lindby-velua-rf-bridge/tools/nrf24-button-recorder && pio run -e esp32s3 -t u
     the size with its own vector table address.
   - Fuzzing after the fixes: command parser 150 s / 4.4 M inputs, ESP logic (incl. the new queue and
     answer parsing) 101 s / 13.8 M inputs, ASan + UBSan, no findings.
+- **2026-12-20: nRF52840 transmitter 2.1.0: firmware update over the UART (nRF52840 side).** Built as
+  planned in the OTA entry above (the application updates itself; the bootloader is not touched):
+  - Commands `fw info | begin SIZE CRC32 VERSION | data OFFSET HEX CRC16 | end | install | abort`
+    (`src/fwupdate.h`), stop and wait: every 64-byte chunk is answered before the next. Needed because
+    the Arduino core's UART receive buffer is only 64 bytes (`RingBuffer.h` `SERIAL_BUFFER_SIZE`) and
+    the CPU stalls ~85 ms per page erase. A data line is at most 150 characters (limit 159).
+  - Staging area 0x80000–0xDA000 (images up to 360 KB; below the Arduino file system at 0xED000).
+    Running image: 0x26000–0x3A0AC (`__etext` + `.data`).
+  - `fw end` checks CRC-32, the vector table (initial SP in RAM, reset handler inside the image) and an
+    image descriptor that every build now carries (magic "LMTX"/"IMG1", board `promicro-nrf52840`,
+    version, power cap, UART and update protocol). An image with a higher power cap than the
+    running one is refused (raising the cap needs USB).
+  - `fw install` refuses unless the bootloader settings (0xFF000) say bank_0 = 0x0001 and
+    bank_0_crc = 0, the SoftDevice is disabled (`sd_softdevice_is_enabled`) and UICR 0x10001014 =
+    0xF4000. With a CRC set, the bootloader would recompute it over `bank_0_size` and reject the copy.
+  - The copy (`copyImage`, a template so the PC test runs the same code) runs from RAM
+    (`.data.fwinstall`), interrupts off, watchdog fed after every page: erase the vector-table page,
+    erase + write the other pages, write page 0 except its first two words, then the reset vector,
+    then the stack pointer, then `SYSRESETREQ`. Checked in the disassembly: 173 instructions at
+    0x2000611c, no calls, no branches out, its constants (WDT, NVMC, SCB) next to it in RAM.
+  - PC test: power cut after each of the 2276 flash operations of a 3-page copy: 1 × old firmware,
+    2274 × no application (bootloader stays in USB mode), 1 × new firmware, 1 × the ~41 µs window
+    between the last two word writes (one of the two first words written: the bootloader would start
+    a broken image; double-tap reset still recovers, it is handled before the application check).
+  - Fuzzing (ASan + UBSan, 151 s each): the `fw` commands on a simulated flash (371 k runs, traps on
+    writes outside the staging area, any change of the application area, an install of anything but
+    the verified image) and the command line reader with the new path (2.0 M runs): no findings.
+  - UF2 rebuilt twice from clean: SHA-256 `0a95b62e…cb18`, identical. `tools/nrf_uart_update.py
+    --check` reads the descriptor from the UF2; the 2.0.0 UF2 has none and is refused.
+  - **On the board (2026-12-20):** the double-tap into the UF2 bootloader worked with the 2.0.0
+    watchdog running. 2.1.0 flashed over USB (UF2 `0a95b62e…`). `ver` = `fw 2.1.0 proto 2 …
+    softdevice ok fwupdate 1`; `fw info` = `app 26000-3B49C … bl F4000 settings 0001/0000 sd off
+    state idle: ok`. This confirms the three assumptions of the OTA notes on the real board:
+    bootloader settings bank_0 = 0x0001 with CRC 0, SoftDevice disabled at runtime, bootloader at
+    0xF4000. `power 8` refused.
+  - **Update over the serial line on the board (USB serial, same commands as on the UART):**
+    1st run: the tool did not recognise `next C0` (the firmware answers in upper-case hex, the tool
+    compared lower case), retried chunk 0x80 five times and sent `fw abort`; the board stayed on its
+    old firmware, idle and ready (`fw info … state idle: ok`), so an aborted transfer was tested as
+    well. Tool fixed (parses the number). 2nd run: 2.1.0 reinstalled onto itself: 87 296 bytes, 1364
+    chunks, 0 repeated, `fw end` verified (CRC-32 A122B5F4), `fw install` copied from RAM, the board
+    restarted and answered `ver` with `fw 2.1.0 … fwupdate 1`. The transfer took 138 s because the
+    tool's read waited for its 0.1 s timeout on every answer; fixed (reads what has arrived): round
+    trip now ~15 ms, about 20 s for the whole image over USB. Over the 115 200 baud UART, a 150-character
+    line takes ~13 ms, so the ESP32 should manage the image in roughly 30 s. Still to do: the ESP32 side
+    (roadmap phase 1, step 4).

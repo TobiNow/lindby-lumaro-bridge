@@ -87,12 +87,54 @@ Option A, USB drive: tap RST to GND twice quickly. A drive (e.g. `NICENANO`) app
 
 Option B, PlatformIO: `pio run -t upload` (adafruit-nrfutil over the USB serial port).
 
+Option C, over the serial line (firmware 2.1.0 or later already on the board): see
+[Update over the UART](#update-over-the-uart). The board can stay wired to the ESP32.
+
 The build uses the Adafruit Feather nRF52840 board definition (same chip, same bootloader
 layout: application at 0x26000 after SoftDevice S140 6.1.1). This is the layout of the
 nice!nano bootloader these boards ship with. Check before the first flash: the drive's
 `INFO_UF2.TXT` should name `SoftDevice: S140 6.1.1`. With S140 7.x the application must start at
 0x27000 (needs a linker-script change, not done). Without any SoftDevice this build crashes at
 boot (the Arduino core calls into the SoftDevice).
+
+## Update over the UART
+
+From 2.1.0 the firmware can replace itself over its serial line, so later updates don't need the
+USB cable (and the board can stay wired to the ESP32). Install 2.1.0 once over USB; every later
+version can then come over the UART. The UF2 bootloader can't do this itself (no serial DFU on the
+UART pins, no "install on next start"; see the research log, 2026-12-20), so the application does
+it ([src/fwupdate.h](src/fwupdate.h)):
+
+1. `fw begin SIZE CRC32 VERSION` erases a staging area at 0x80000, above the running firmware
+   (images up to 360 KB; about 0.1 s per 4 KB page before the answer comes).
+2. `fw data OFFSET HEX CRC16` writes 64 bytes at a time. Each chunk is answered
+   (`ok fw data OFFSET next N`) before the next one is sent; a corrupt or lost chunk is sent again.
+3. `fw end` checks the whole image: size, CRC-32, vector table and the image descriptor that every
+   update-capable build carries (board, version = the one from `fw begin`, a TX power cap not
+   higher than the running one's).
+4. `fw install` copies it over the firmware and restarts. The copy runs from RAM with interrupts
+   off and feeds the watchdog after every page. The page with the vector table is erased first and
+   written last, so after an interruption (power cut) the bootloader finds no application and
+   stays in its USB mode: recover with the UF2 drive as in [Flash](#flash).
+
+All lines except `fw info` and `fw abort` need the `*XX` checksum. While an update is open, sending
+is refused (`err fw update open`); after 30 s without an `fw` command it is aborted. `fw install`
+refuses unless the bootloader settings say "valid application, no CRC" (what UF2 flashing leaves)
+and the SoftDevice is off; `fw info` shows both. Until the new image has been checked, the running
+firmware is not touched: a failed or interrupted transfer changes nothing.
+
+From a PC (the board's USB port or any serial line to it):
+```
+python3 tools/nrf_uart_update.py /dev/serial/by-id/usb-Adafruit_Feather_nRF52840_Express_…-if00 \
+    tools/setup-gui/assets/transmitter.uf2
+python3 tools/nrf_uart_update.py --check tools/setup-gui/assets/transmitter.uf2   # only show the image
+```
+It needs pyserial (`pip install pyserial`; the Python of PlatformIO or ESPHome has it). The ESP32
+side (sending the image from Home Assistant) is the next step, see [docs/roadmap.md](../../docs/roadmap.md).
+
+Not protected against: anyone who can write to the UART (physical access to the box, or a
+compromised ESP32) can install a firmware with a valid descriptor. The ESP32 itself only takes
+encrypted, key-protected updates.
 
 ## Console
 
@@ -132,7 +174,8 @@ are never delayed. Every answer is one line starting with
 | `survey [S] [M\|A-B …]` | receive survey for S seconds (default 30): hops over the frequencies (default 2401–2411, 2439–2449, 2469–2479), 100 ms each, counts per frequency, then prints a table |
 | `survey stop` | end early and print the table |
 | `status` / `help` | `status` also shows the cap, the air time used in the window and a SoftDevice mismatch |
-| `ver` | `ok ver fw 2.0.0 proto 2 power-cap 0 dBm air-cap 11000 ms budget 300000 ms per 600 s softdevice ok`; the ESP32 checks `proto` (2) at start and sends nothing to other versions |
+| `ver` | `ok ver fw 2.1.0 proto 2 power-cap 0 dBm air-cap 11000 ms budget 300000 ms per 600 s softdevice ok fwupdate 1`; the ESP32 checks `proto` (2) at start and sends nothing to other versions; `fwupdate 1` = the update commands below |
+| `fw info` / `begin` / `data` / `end` / `install` / `abort` | firmware update over this line, see [Update over the UART](#update-over-the-uart) |
 
 Example answer:
 ```
@@ -162,8 +205,8 @@ For testing with the nRF24 listening at the same time, use `tools/bridge_console
 ## Tests
 
 `python3 tools/check_frame.py` (from the repository root) builds `src/lumaro_frame.cpp`,
-`src/txplan.cpp` and `src/txlimit.cpp` for the PC, and `src/main.cpp` with the stand-ins in
-`test/stub/` (Arduino, radio, board):
+`src/txplan.cpp`, `src/txlimit.cpp` and `src/fwupdate.cpp` for the PC, and `src/main.cpp` with
+the stand-ins in `test/stub/` (Arduino, radio, board, a simulated flash):
 
 - 144 frames (3 remotes × 6 cases × K 56/7C/9A/00/FF, preamble 1/8/16/24) compared with the
   independent Python version `tools/lumaro_frame.py`;
@@ -178,3 +221,7 @@ For testing with the nRF24 listening at the same time, use `tools/bridge_console
   (`err busy`, retry time, nothing sent when refused), overlong and merged lines, the
   `send/hold … SEQ*XX` form, strict numbers, `rxcfg` limits, `ver`, SoftDevice refusal, radio
   timeout, a USB port that is open but not read.
+- the firmware update (`test/fwupdate_test.cpp`): CRCs, the whole `fw` sequence, repeated, skipped
+  and corrupt chunks, every check of `fw end` / `fw install`, the timeout, and the copy with a power cut
+  after each of its ~2300 flash operations (the result must be the old firmware, no application, or
+  the complete new one).

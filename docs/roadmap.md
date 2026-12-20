@@ -15,10 +15,14 @@ the UF2 always recovers the board.
 
 ### Phase 1: UART update (nRF52840 + ESP32)
 
+Status: the nRF52840 side is done in transmitter 2.1.0 (steps 1–3; `fw` commands, PC tool
+`tools/nrf_uart_update.py`, see the transmitter README). Open: step 4 (the ESP32) and the hardware
+tests of step 5.
+
 1. Transfer protocol: `fw begin <size> <crc32> <version>`, numbered chunks with their own CRC,
    ack and retry, abort on timeout. Image header with magic, board, version and size; wrong or
    oversized images are refused. PC tests like `tools/check_frame.py`.
-2. nRF52840 firmware: `version` command; receive into a staging area (e.g. 0x60000, outside the
+2. nRF52840 firmware: `version` command; receive into a staging area (0x80000, outside the
    running app); check the whole image; copy from RAM with the vector-table page erased first and
    written last, so an interrupted copy leaves the board in the bootloader instead of a broken app;
    restart. Send commands are refused during an update. Radio limits (0 dBm default, 2402–2480 MHz)
