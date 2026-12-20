@@ -10,7 +10,7 @@
 namespace txlimit {
 
 // ---- firmware and UART protocol version ("ver" command; the ESP32 checks the protocol) ----------
-#define LUMARO_TX_FW_VERSION "2.0.0"
+#define LUMARO_TX_FW_VERSION "2.1.0"
 constexpr int PROTO_VERSION = 2;
 
 // ---- power cap ---------------------------------------------------------------------------------

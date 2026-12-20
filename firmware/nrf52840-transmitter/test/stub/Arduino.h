@@ -55,6 +55,7 @@ struct SerialT : Stream {
   int availableForWrite() { return room; }
   void begin(int) {}
   void setPins(int, int) {}
+  void flush() {}
   explicit operator bool() { return open; }
 };
 extern SerialT Serial, Serial1;

@@ -3,8 +3,9 @@
 // read back from the UART output.
 //   power cap, air-time cap, air-time budget ("err busy"), overlong lines, the combined
 //   "send/hold ... SEQ*XX" line, checksums, strict numbers, rxcfg limits, ver, SoftDevice refusal,
-//   radio timeout, USB that is not read
+//   radio timeout, USB that is not read, the firmware update through the command line
 #include "stub/Arduino.h"
+#include "stub/flash_sim.h"
 #define setup app_setup
 #define loop app_loop
 #include "../src/main.cpp"
@@ -15,6 +16,8 @@ namespace stub {
 extern int bursts;
 extern uint64_t airUs;
 extern bool sdOk, faultNext;
+extern SimFlash flash;
+extern uint32_t installSize;
 }
 
 static int fails = 0;
@@ -226,6 +229,57 @@ int main() {
   Serial.room = 1 << 20;
   line("status");
   CHECK(starts(Serial.out, "ok status") && !usbStalled, "USB resumes");
+
+  // ---- firmware update over the UART (details in fwupdate_test.cpp)
+  fresh();
+  r = line("ver");
+  CHECK(has(r, " fwupdate 1\n"), "ver announces the update: %s", r.c_str());
+  r = line("fw info");
+  CHECK(starts(r, "ok fw info update 1 board " LUMARO_TX_BOARD " fw " LUMARO_TX_FW_VERSION) && has(r, "state idle: ok"),
+        "fw info: %s", r.c_str());
+  CHECK(starts(line("FW INFO"), "ok fw info"), "upper case works too");
+  CHECK(starts(line("fwx"), "err unknown command 'fwx'"), "fwx is not fw");
+  {
+    std::vector<uint8_t> img(6000);
+    for (size_t i = 0; i < img.size(); i++) img[i] = (uint8_t)(i * 7 + 3);
+    uint32_t sp = fwupdate::RAM_END, reset = fwupdate::APP_START + 0x101;
+    memcpy(&img[0], &sp, 4);
+    memcpy(&img[4], &reset, 4);
+    fwupdate::ImageInfo in = fwupdate::IMAGE_INFO;
+    strcpy(in.version, "9.9.9");
+    memcpy(&img[0x200], &in, sizeof in);
+    char b[200];
+    snprintf(b, sizeof b, "fw begin %u %08x 9.9.9", (unsigned)img.size(), fwupdate::crc32(img.data(), img.size()));
+    CHECK(starts(line(b), "err fw begin: needs the *XX checksum"), "fw begin needs the checksum");
+    CHECK(starts(line(withSum(b)), "ok fw begin size 6000"), "fw begin");
+    r = line(withSum("send 14 2 5F29 F4 70"));
+    CHECK(starts(r, "err fw update open seq 70") && stub::bursts == 0, "no sending during an update: %s", r.c_str());
+    CHECK(starts(line("on"), "err fw update open"), "plain on refused too");
+    for (size_t off = 0; off < img.size(); off += fwupdate::CHUNK) {
+      int n = (int)std::min<size_t>(fwupdate::CHUNK, img.size() - off);
+      int k = snprintf(b, sizeof b, "fw data %x ", (unsigned)off);
+      for (int i = 0; i < n; i++) k += snprintf(b + k, sizeof b - k, "%02X", img[off + i]);
+      snprintf(b + k, sizeof b - k, " %04X", fwupdate::crc16(&img[off], n));
+      std::string l = withSum(b);
+      CHECK(l.size() <= 159, "data line fits the line limit (%zu)", l.size());
+      r = line(l);
+      if (!starts(r, "ok fw data")) { CHECK(false, "data %zx: %s", off, r.c_str()); break; }
+    }
+    CHECK(starts(line(withSum("fw end")), "ok fw verified version 9.9.9 size 6000"), "fw end");
+    r = line(withSum("fw install"));
+    CHECK(starts(r, "ok fw install version 9.9.9") && stub::installSize == 6000, "fw install: %s", r.c_str());
+    CHECK(!memcmp(&stub::flash.mem[fwupdate::APP_START], img.data(), img.size()), "image copied over the app");
+    // a new update, left open: sending works again after the timeout
+    CHECK(starts(line(withSum("fw begin 6000 00000000 9.9.9")), "ok fw begin"), "begin again");
+    g_ms += fwupdate::TIMEOUT_MS + 10;
+    Serial1.out.clear();
+    app_loop();
+    CHECK(starts(Serial1.out, "err fw: no update command for 30 s"), "timeout: %s", Serial1.out.c_str());
+    CHECK(starts(line(withSum("send 14 2 5F29 F4 71")), "ok sent seq 71"), "sending again after the timeout");
+    CHECK(starts(line(withSum("fw begin 6000 00000000 9.9.9")), "ok fw begin") && starts(line("fw abort"), "ok fw abort"),
+          "abort");
+    CHECK(starts(line(withSum("send 14 2 5F29 F4 72")), "ok sent seq 72"), "sending again after abort");
+  }
 
   fprintf(stderr, "command tests: %s\n", fails ? "FAIL" : "ok");
   return fails ? 1 : 0;

@@ -65,8 +65,11 @@
 //                          proves the receive path with packets of known format; prints up to 8
 //                          "ble addr .. type .. rssi .." lines and the CRC ok / error counts
 //   ver                    firmware and UART protocol version and the limits:
-//                          "ok ver fw 2.0.0 proto 2 power-cap 0 dBm air-cap 11000 ms budget 300000 ms
-//                          per 600 s softdevice ok"; the ESP32 checks "proto" at start
+//                          "ok ver fw 2.1.0 proto 2 power-cap 0 dBm air-cap 11000 ms budget 300000 ms
+//                          per 600 s softdevice ok fwupdate 1"; the ESP32 checks "proto" at start
+//   fw info | begin SIZE CRC32 VERSION | data OFFSET HEX CRC16 | end | install | abort
+//                          firmware update over this line (fwupdate.h; tools/nrf_uart_update.py).
+//                          While an update is open, sending is refused ("err fw update open").
 //   status  help
 // Transmit limits (txlimit.h): one command may be on air for at most 11 s (a 10 s hold + the B
 // part); "err airtime" otherwise. All commands together get 300 s of air time per sliding 600 s;
@@ -83,6 +86,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "fwupdate.h"
 #include "lumaro_frame.h"
 #include "radio.h"
 #include "txlimit.h"
@@ -171,6 +175,7 @@ static uint8_t bufA[MAX_CHANS][MAX_CHIP_BYTES];
 static txlimit::AirBudget budget;            // air time of all commands, sliding window
 static board::SdInfo sd;                     // SoftDevice check at boot (transmitting needs ok)
 static bool radioOk = false;                 // radio::init answered
+static fwupdate::Updater fw(board::flash()); // firmware update over USB / UART
 
 struct RxStats {
   uint32_t syncs = 0;      // packets after a sync match (incl. noise)
@@ -391,6 +396,7 @@ static const uint32_t HOLD_MAX_MS = 10000;
 static void sendPress(uint8_t b9, uint8_t group, uint32_t holdMs, const Remote &r, int seqSet = -1) {
   char tag[16] = "";
   if (seqSet >= 0) snprintf(tag, sizeof tag, " seq %02X", (unsigned)(seqSet & 0xFF));
+  if (fw.active()) { out.printf("err fw update open%s: not sending (fw abort)\n", tag); return; }
   if (!sd.ok) { out.printf("err softdevice%s: %s\n", tag, sd.msg); return; }
   if (!radioOk) { out.printf("err radio%s: not responding at boot, not sending\n", tag); return; }
   txplan::Plan p;
@@ -507,7 +513,8 @@ static void help() {
               "id XXXX [B12] | power dBm | freqs [M[:K] ..|default] | only M ..|all | pre N | "
               "ams ms | bms ms | dump [B9] [G] | rx on|off | rxfreq M | rxstat | "
               "survey [s] [M|A-B ..] | survey stop | rxcfg [ble|nrf] [sfd|pre|sync HEX] [0-3] [norm|inv] | "
-              "rxraw on|off | rssi [s] [M|A-B ..] | bletest [s] [37|38|39] | bursts [s] [M] [dBm] | status | ver");
+              "rxraw on|off | rssi [s] [M|A-B ..] | bletest [s] [37|38|39] | bursts [s] [M] [dBm] | status | ver | "
+              "fw info|begin|data|end|install|abort");
 }
 
 static void cmdFreqs(char *a, char *b) {
@@ -658,9 +665,30 @@ static void cmdBursts(char *a, char *b, char *c) {
   rxRestart();
 }
 
+// firmware update: answer, and on "fw install" copy the image and restart (does not return)
+static void fwCommand(char *args, bool checked) {
+  char reply[200];
+  fwupdate::Action act = fw.command(args, checked, millis(), reply, sizeof reply);
+  out.println(reply);
+  if (act != fwupdate::Action::INSTALL) return;
+  if (sv.on) surveyFinish();
+  radio::rxStop();
+  Serial1.flush();                            // the answer must be out before the copy
+  uint32_t t0 = millis();
+  while (millis() - t0 < 100) {
+    board::wdtFeed();
+    delay(5);
+  }
+  board::install(fw.size());
+}
+
 // checked = the line ended in a right checksum (see stripChecksum)
 static void command(char *line, bool checked) {
   for (char *p = line; *p; p++) *p = tolower(*p);
+  if (!strncmp(line, "fw", 2) && (line[2] == 0 || line[2] == ' ' || line[2] == '\t')) {
+    fwCommand(line + 2, checked);
+    return;
+  }
   char *cmd = strtok(line, " \t");
   if (!cmd) return;
   char *a = nextTok();
@@ -814,10 +842,11 @@ static void command(char *line, bool checked) {
   } else if (!strcmp(cmd, "status")) {
     printStatus();
   } else if (!strcmp(cmd, "ver")) {
-    out.printf("ok ver fw %s proto %d power-cap %d dBm air-cap %lu ms budget %lu ms per %lu s softdevice %s\n",
+    out.printf("ok ver fw %s proto %d power-cap %d dBm air-cap %lu ms budget %lu ms per %lu s softdevice %s "
+               "fwupdate %d\n",
                LUMARO_TX_FW_VERSION, txlimit::PROTO_VERSION, txlimit::TX_POWER_CAP_DBM,
                (unsigned long)txlimit::AIR_CMD_MAX_MS, (unsigned long)txlimit::AIR_BUDGET_MS,
-               (unsigned long)(txlimit::AIR_WINDOW_MS / 1000), sd.ok ? "ok" : "mismatch");
+               (unsigned long)(txlimit::AIR_WINDOW_MS / 1000), sd.ok ? "ok" : "mismatch", fwupdate::UPDATE_PROTO);
   } else if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
     help();
   } else {
@@ -884,6 +913,8 @@ void loop() {
   board::wdtFeed();
   usbIn.poll(Serial);
   uartIn.poll(Serial1);
+  char reply[80];
+  if (fw.tick(millis(), reply, sizeof reply)) out.println(reply);
   rxHandle();
   surveyStep();
   delay(1);

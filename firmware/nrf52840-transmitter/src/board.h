@@ -2,6 +2,8 @@
 #pragma once
 #include <stdint.h>
 
+#include "fwupdate.h"
+
 namespace board {
 
 // Watchdog, ~4 s. Started once in setup(); fed in loop(), in every burst and in the long receive
@@ -23,5 +25,11 @@ struct SdInfo {
   char msg[120];
 };
 SdInfo softdeviceCheck();
+
+// Flash for the firmware update (fwupdate.h): NVMC directly (the SoftDevice is never enabled).
+fwupdate::Flash &flash();
+// Copies the verified image from the staging area over the application and restarts the chip.
+// Runs from RAM with interrupts off and does not return. Only call after fwupdate's checks.
+void install(uint32_t size);
 
 }  // namespace board

@@ -5,7 +5,8 @@
      self tests (receive path, K, captured 51/77/95 frame, frequency list / subset / survey
      parsing, strict numbers, checksum, power cap) run in the same program; then the command test
      (firmware/nrf52840-transmitter/test/cmd_test.cpp: main.cpp with stubs: power cap, air-time
-     cap and budget, overlong lines, the "send ... SEQ*XX" line, ver, SoftDevice refusal)
+     cap and budget, overlong lines, the "send ... SEQ*XX" line, ver, SoftDevice refusal, firmware
+     update) and the firmware update test (test/fwupdate_test.cpp: simulated flash, power cuts)
   2. the ESPHome header test (firmware/esphome/test/lumaro_h_test.cpp)
   3. captured remote frames (tools/testdata/captured_frames.json, see capture_frames.py), plus a
      negative test: the same check with one constant for all bands must fail
@@ -29,7 +30,7 @@ KNOWN = ("2EA5", 0xF8, (0x7A, 2, 0x14, 0x14), 0x9A, "0027AB0B292EA57A02141417F84
 def cpp_frames():
     with tempfile.TemporaryDirectory() as d:
         exe = os.path.join(d, "host_test")
-        src = [os.path.join(FW, "src", f) for f in ("lumaro_frame.cpp", "txplan.cpp", "txlimit.cpp")]
+        src = [os.path.join(FW, "src", f) for f in ("lumaro_frame.cpp", "txplan.cpp", "txlimit.cpp", "fwupdate.cpp")]
         subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-o", exe,
                         os.path.join(FW, "test", "host_test.cpp"), *src], check=True)
         res = subprocess.run([exe], capture_output=True, text=True)
@@ -41,6 +42,12 @@ def cpp_frames():
         res_cmd = subprocess.run([cmd], capture_output=True, text=True)
         res.stderr += res_cmd.stderr
         res.returncode |= res_cmd.returncode
+        fwu = os.path.join(d, "fwupdate_test")
+        subprocess.run(["g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-o", fwu,
+                        os.path.join(FW, "test", "fwupdate_test.cpp"), *src[2:]], check=True)
+        res_fwu = subprocess.run([fwu], capture_output=True, text=True)
+        res.stderr += res_fwu.stderr + res_fwu.stdout
+        res.returncode |= res_fwu.returncode
         esp = os.path.join(d, "lumaro_h_test")
         subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-o", esp,
                         os.path.join(HERE, "..", "firmware", "esphome", "test", "lumaro_h_test.cpp")], check=True)

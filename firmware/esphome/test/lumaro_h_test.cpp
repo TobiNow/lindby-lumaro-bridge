@@ -221,6 +221,8 @@ int main() {
     int proto = 0;
     CHECK(lumaro::parse_ver("ok ver fw 2.0.0 proto 2 power-cap 0 dBm air-cap 11000 ms", fw, proto) && fw == "2.0.0" &&
           proto == 2);
+    CHECK(lumaro::parse_ver("ok ver fw 2.1.0 proto 2 power-cap 0 dBm air-cap 11000 ms budget 300000 ms per 600 s "
+                            "softdevice ok fwupdate 1", fw, proto) && fw == "2.1.0" && proto == 2);   // transmitter 2.1.0
     CHECK(!lumaro::parse_ver("err unknown command 'ver' (help)", fw, proto));
     CHECK(lumaro::parse_err_seq("err busy seq 7B retry 12000 ms (air time ...)") == 0x7B);
     CHECK(lumaro::parse_err_seq("err checksum seq 0C: the form with SEQ needs the *XX checksum") == 0x0C);

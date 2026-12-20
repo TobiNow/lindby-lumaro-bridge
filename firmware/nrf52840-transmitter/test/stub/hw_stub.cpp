@@ -7,6 +7,7 @@
 #include "../../src/txlimit.h"
 #include "../../src/txplan.h"
 #include "Arduino.h"
+#include "flash_sim.h"
 
 GPIO_T g_p0;
 uint32_t g_ms;
@@ -16,12 +17,20 @@ namespace stub {
 int bursts = 0;                    // radio::burst calls
 uint64_t airUs = 0;                // sum of burst durations
 bool sdOk = true, faultNext = false;
+SimFlash flash;                    // board::flash()
+uint32_t installSize = 0;          // board::install was called with this size (0: not called)
 }
 
 namespace board {
 void wdtStart() {}
 void wdtFeed() {}
 bool wdtRunning() { return true; }
+fwupdate::Flash &flash() { return stub::flash; }
+void install(uint32_t size) {      // on the chip: copy from RAM and restart; here: the same copy, then return
+  stub::installSize = size;
+  SimOps o{stub::flash, 1L << 40};
+  fwupdate::copyImage(o, fwupdate::APP_START, fwupdate::STAGE_START, size);
+}
 SdInfo softdeviceCheck() {
   SdInfo s = {};
   s.ok = stub::sdOk;
