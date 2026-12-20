@@ -192,6 +192,136 @@ int main() {
     want.on = 0;
     CHECK(lumaro::next_code(b.est.g[2], want, fo, P, b.slots.s[2].group) == 0x14);             // G2 OFF
   }
+  // ---- counter after a reboot: + offset (32), wraps, only learned slots
+  {
+    lumaro::Slots sl{};
+    sl.s[1] = {1, {0x2E, 0xA5}, 0xF8, 2, 0xF0};
+    sl.s[2] = {1, {0x5F, 0x29}, 0xF4, 2, 0x10};
+    sl.s[3] = {0, {0, 0}, 0, 0, 0x55};
+    lumaro::apply_boot_offset(sl, 32);
+    CHECK(sl.s[1].seq == 0x10 && sl.s[2].seq == 0x30 && sl.s[3].seq == 0x55);
+    CHECK(lumaro::seq_newer(sl.s[1].seq, 0xF0) && lumaro::seq_newer(sl.s[2].seq, 0x10));   // inside the window
+  }
+  // ---- nRF52840 link: line format with checksum, answers, ver
+  {
+    char buf[64];
+    lumaro::TxCmd tap;
+    tap.slot = 1; tap.code = 0x14;
+    int k = lumaro::format_tx(buf, sizeof buf, tap, 0x7B, 0x5F29, 0xF4, 2);
+    std::string l(buf, k);
+    CHECK(l.rfind("send 14 2 5F29 F4 7B*", 0) == 0 && l.size() == 24 && l.back() == '\n');
+    unsigned x = 0;
+    CHECK(sscanf(l.c_str() + 21, "%2X", &x) == 1 && x == lumaro::line_checksum(buf, 20));
+    lumaro::TxCmd hd;
+    hd.slot = 1; hd.hold = 1; hd.code = 0x91; hd.ms = 1500;
+    k = lumaro::format_tx(buf, sizeof buf, hd, 0x0C, 0x2EA5, 0xF8, 3);
+    CHECK(std::string(buf, k).rfind("hold 11 3 1500 2EA5 F8 0C*", 0) == 0);
+    CHECK(lumaro::format_tx(buf, 10, tap, 1, 2, 3, 4) == 0);                 // too small: nothing
+    std::string fw;
+    int proto = 0;
+    CHECK(lumaro::parse_ver("ok ver fw 2.0.0 proto 2 power-cap 0 dBm air-cap 11000 ms", fw, proto) && fw == "2.0.0" &&
+          proto == 2);
+    CHECK(!lumaro::parse_ver("err unknown command 'ver' (help)", fw, proto));
+    CHECK(lumaro::parse_err_seq("err busy seq 7B retry 12000 ms (air time ...)") == 0x7B);
+    CHECK(lumaro::parse_err_seq("err checksum seq 0C: the form with SEQ needs the *XX checksum") == 0x0C);
+    CHECK(lumaro::parse_err_seq("err group 0-4 seq 7B") == 0x7B);
+    CHECK(lumaro::parse_err_seq("err checksum: wrong or malformed *XX, line ignored") == -1);
+    CHECK(lumaro::parse_err_seq("ok sent seq 7B group 2") == -1);
+    uint32_t rt = 0;
+    CHECK(lumaro::parse_busy("err busy seq 7B retry 12000 ms (air time 295000 of 300000 ms per 600 s used)", rt) &&
+          rt == 12000);
+    CHECK(!lumaro::parse_busy("err airtime seq 10: 13060 ms planned", rt));
+  }
+  // ---- the transmit queue: one command at a time, ok / err / busy / timeout, nothing lost or merged
+  {
+    lumaro::TxQueue q;
+    lumaro::TxCmd c, done;
+    uint32_t t = 1000;
+    // a hold and three taps pressed at once (e.g. "Brightness + (hold 2 s)" and buttons)
+    lumaro::TxCmd h; h.slot = 1; h.hold = 1; h.code = 0x11; h.ms = 2000;
+    CHECK(q.push(h));
+    for (int i = 0; i < 3; i++) { c = lumaro::TxCmd(); c.slot = 1; c.code = 0x01 + i; CHECK(q.push(c)); }
+    const lumaro::TxCmd *r = q.ready(t);
+    CHECK(r && r->hold && r->ms == 2000);
+    q.sent(t, 0x40, 0x2EA5);
+    CHECK(!q.ready(t + 10));                                                  // one in flight
+    CHECK(q.on_line("ok sent seq 3F group 2 code 05 id 2EA5", t + 100, done) == lumaro::TxQueue::NONE);  // not ours
+    CHECK(q.on_line("ok held seq 40-41 group 2 code 11 id 5F29 b12 F4", t + 100, done) == lumaro::TxQueue::NONE);  // other id
+    CHECK(q.on_line("err checksum: wrong or malformed *XX, line ignored", t + 100, done) == lumaro::TxQueue::NONE);
+    CHECK(q.on_line("ok held seq 40-41 group 2 code 11 id 2EA5 b12 F8  hold 2000 ms", t + 2650, done) ==
+          lumaro::TxQueue::DONE && done.hold && q.n == 3);
+    CHECK(!q.ready(t + 2800));                                                // gap: hold ms + 900 after sending
+    t += 2900;
+    r = q.ready(t);
+    CHECK(r && r->code == 0x01);
+    q.sent(t, 0x42, 0x2EA5);
+    // busy: kept, retried after the time asked for, same command
+    CHECK(q.on_line("err busy seq 42 retry 12000 ms (air time ...)", t + 5, done) == lumaro::TxQueue::BUSY && q.n == 3);
+    CHECK(!q.ready(t + 11000) && q.ready(t + 12010) && q.ready(t + 12010)->code == 0x01);
+    t += 12010;
+    q.sent(t, 0x43, 0x2EA5);
+    CHECK(q.on_line("ok sent seq 43 group 2 code 01 id 2EA5 b12 F8", t + 760, done) == lumaro::TxQueue::DONE &&
+          done.code == 0x01);
+    CHECK(!q.ready(t + 800) && q.ready(t + 900) && q.ready(t + 900)->code == 0x02);
+    t += 900;
+    q.sent(t, 0x44, 0x2EA5);
+    CHECK(q.on_line("err radio timeout seq 44: stopped after 3 frames, radio reset", t + 50, done) ==
+          lumaro::TxQueue::FAILED && done.code == 0x02);                     // other errors: given up, logged
+    CHECK(q.ready(t + 51) && q.ready(t + 51)->code == 0x03);
+    t += 51;
+    q.sent(t, 0x45, 0x2EA5);
+    CHECK(q.tick(t + 3999, done) == lumaro::TxQueue::NONE);
+    CHECK(q.tick(t + 4000, done) == lumaro::TxQueue::TIMEOUT && done.code == 0x03 && q.idle());
+    // full queue refuses (the caller logs it), nothing overwritten
+    for (int i = 0; i < lumaro::TxQueue::CAP; i++) { c.code = i; CHECK(q.push(c)); }
+    CHECK(!q.push(c) && q.front().code == 0);
+    // a long busy stretch: every command still goes out, in order (seen from the nRF side)
+    lumaro::TxQueue q2;
+    int sentCodes[40], ns = 0, busyAnswers = 0;
+    for (int i = 0; i < 12; i++) { c = lumaro::TxCmd(); c.code = 0x10 + i; q2.push(c); }
+    t = 100000;
+    uint8_t sq = 0;
+    for (int step = 0; step < 100000 && !q2.idle(); step++, t += 20) {
+      if (const lumaro::TxCmd *x = q2.ready(t)) { q2.sent(t, ++sq, 0x2EA5); (void) x; }
+      if (!q2.inflight) continue;
+      char line[80];
+      if (busyAnswers < 5 && q2.front().code == 0x14) {                    // the nRF refuses 5 times
+        snprintf(line, sizeof line, "err busy seq %02X retry 3000 ms", sq);
+        busyAnswers++;
+      } else {
+        snprintf(line, sizeof line, "ok sent seq %02X group 2 code %02X id 2EA5", sq, q2.front().code);
+      }
+      if (q2.on_line(line, t + 1, done) == lumaro::TxQueue::DONE) sentCodes[ns++] = done.code;
+    }
+    CHECK(ns == 12 && busyAnswers == 5);
+    for (int i = 0; i < ns; i++) CHECK(sentCodes[i] == 0x10 + i);
+  }
+  // ---- token bucket in front of the actions and buttons
+  {
+    lumaro::AirBucket b;
+    lumaro::TxCmd tap, hold10;
+    hold10.hold = 1; hold10.ms = 10000;
+    uint32_t t = 5000;
+    int n = 0;
+    while (b.take(t, tap)) n++;                                              // 30 s / 0.75 s
+    CHECK(n == 40);
+    t += 1900;                                                               // 1.9 s -> 0.76 s refilled
+    CHECK(b.take(t, tap) && !b.take(t, tap));
+    lumaro::AirBucket b2;
+    CHECK(b2.take(0, hold10) && b2.take(0, hold10) && !b2.take(0, hold10));  // 2 x 10.6 s, not a third
+    CHECK(b2.take(60000, hold10));                                           // a minute later: 24 s back
+    // normal use: a button every 2 s for 10 minutes never runs dry
+    lumaro::AirBucket b3;
+    bool ok = true;
+    for (uint32_t tt = 0; tt < 600000; tt += 2000) ok &= b3.take(tt, tap);
+    CHECK(ok);
+    // one-shot: 10 hold actions (2 s each) in a row from an automation
+    lumaro::AirBucket b4;
+    lumaro::TxCmd h2; h2.hold = 1; h2.ms = 2000;
+    ok = true;
+    for (int i = 0; i < 10; i++) ok &= b4.take(i * 2900, h2);
+    CHECK(ok);
+  }
   printf("lumaro.h test: %s\n", bad ? "FAIL" : "all OK");
   return bad ? 1 : 0;
 }

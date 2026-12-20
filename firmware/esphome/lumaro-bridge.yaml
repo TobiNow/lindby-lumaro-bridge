@@ -9,8 +9,10 @@
 # stores the remote's ID, byte 12 and the group, and from then on sends as that remote. Presses on
 # the original remotes are heard by the nRF24 and keep the lights in Home Assistant in sync.
 #
-# The nRF52840 runs firmware/nrf52840-transmitter: the ESP32 sends it "seq 7B" and
-# "send 14 2 5F29 F4" / "hold 11 2 1500 5F29 F4" and reads "ok sent ..." / "ok held ...".
+# The nRF52840 runs firmware/nrf52840-transmitter (UART protocol 2, checked with "ver" at start):
+# the ESP32 sends it one line per press, "send 14 2 5F29 F4 7B*XX" / "hold 11 2 1500 5F29 F4 7B*XX"
+# (counter 7B, checksum XX), from ONE queue, and waits for "ok sent ..." / "ok held ..." / "err ..."
+# before the next. "err busy" (air-time budget of the nRF52840) is retried later.
 # The nRF24 receive logic is in lumaro_rx.h (tested on a PC), the radio driver in nrf24_esp.h.
 #
 # Each lamp is a light with on/off, brightness and colour temperature. The lamp only knows button
@@ -22,13 +24,17 @@
 substitutions:
   name: lumaro-bridge
   friendly_name: Lumaro
-  # lamp 1 on the very first start (before anything is learned): remote 1, group 2.
-  # "0x0000" = no default, all slots start unlearned (the setup tool builds with that)
-  default_remote_id: "0x2EA5"
+  # lamp 1 on the very first start (before anything is learned): "0x0000" = no default, all slots
+  # start unlearned (learn them in Home Assistant). E.g. "0x2EA5" (+ b12 0xF8, group 2) puts that
+  # remote into slot 1.
+  default_remote_id: "0x0000"
   default_remote_b12: "0xF8"
   default_group: "2"
-  # counter (byte 7) after a reboot = last saved value + this offset (the lamp does not seem to check it)
-  seq_boot_offset: "2"
+  # counter (byte 7) after a reboot = last saved value + this offset: covers counters lost in a power
+  # cut (they are synced to flash after every burst of sends); well inside the 128 window
+  seq_boot_offset: "32"
+  log_level: INFO         # DEBUG shows every planner step and nRF52840 line
+  debug: "false"          # "true": the test entities "Simulate transmitter" and "Simulated line"
   uart_tx_pin: GPIO17     # -> nRF52840 P0.08 (pin "008")
   uart_rx_pin: GPIO18     # <- nRF52840 P0.06 (pin "006")
   nrf24_sck: "12"         # nRF24L01+ wiring (as the scanner that heard the remote)
@@ -54,6 +60,10 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
+  min_version: 2026.12.1    # tested with this version (OTA encryption options, Jinja substitutions)
+  project:
+    name: "tobinow.lumaro_bridge"
+    version: "2.0.0"        # CHANGELOG.md; needs the nRF52840 firmware with UART protocol 2
   includes:
     - lumaro.h
     - lumaro_rx.h
@@ -83,8 +93,7 @@ esphome:
           id(slots_pref) = global_preferences->make_preference<lumaro::Slots>(0x4C534C54);  // "LSLT"
           lumaro::Slots sl{};
           if (id(slots_pref).load(&sl)) {
-            for (int i = 1; i <= lumaro::SLOTS; i++)
-              if (sl.s[i].used) sl.s[i].seq = (sl.s[i].seq + ${seq_boot_offset}) & 0xFF;
+            lumaro::apply_boot_offset(sl, ${seq_boot_offset});
           } else if (${default_remote_id} != 0) {
             sl.s[1] = {1, {(uint8_t)(${default_remote_id} >> 8), (uint8_t)(${default_remote_id} & 0xFF)},
                        (uint8_t)${default_remote_b12}, ${default_group}, 0xD2};
@@ -103,7 +112,7 @@ esphome:
       - delay: 3s
       - uart.write:
           id: nrf
-          data: "rx off\nstatus\n"
+          data: "rx off\nstatus\nver\n"
       - lambda: "id(armed) = true;"
 
 esp32:
@@ -114,6 +123,7 @@ esp32:
 
 logger:
   hardware_uart: UART0      # the board's "COM" USB port (CH343)
+  level: ${log_level}
 
 api:
   encryption:
@@ -191,7 +201,7 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
-  - id: pending_slot        # command sent by the planner, waiting for "ok sent"
+  - id: pending_slot        # command queued by the planner, waiting for "ok sent"
     type: int
     restore_value: false
     initial_value: "0"
@@ -207,19 +217,14 @@ globals:
     type: int
     restore_value: false
     initial_value: "0"
-  - id: sim_answer          # simulated answer of the nRF52840 (switch "Simulate transmitter")
-    type: std::string
-    restore_value: false
-  - id: hold_wait           # how long the current hold takes (ms)
-    type: int
-    restore_value: false
-    initial_value: "0"
+  # (the transmit queue, its rate limit and the nRF52840 link state: lumaro::txq / tx_bucket / link)
 
 script:
-  # one tap for lamp `slot` as its remote: counter one above the last one, then send; queued
+  # one tap for lamp `slot` as its remote (buttons, action lumaro_send_code): into the transmit
+  # queue (the counter is taken when it is sent)
   - id: send_code
     mode: queued
-    max_runs: 10
+    max_runs: 20
     parameters:
       code: int
       slot: int
@@ -229,68 +234,102 @@ script:
             ESP_LOGW("lumaro", "lamp %d has no learned remote - nothing sent", slot);
             return;
           }
-          lumaro::Slot &s = lumaro::bridge.slots.s[slot];
-          uint16_t rid = lumaro::slot_id(s);
-          uint8_t seq = lumaro::next_seq(lumaro::bridge.slots, rid);
-          nrf24::logic.note_sent(rid, seq, seq, millis());
-          char buf[64];
-          snprintf(buf, sizeof buf, "seq %02X\nsend %02X %d %04X %02X\n", seq, code & 0xFF, s.group, rid, s.b12);
-          id(nrf).write_str(buf);
-          ESP_LOGI("lumaro", "lamp %d: send %s (%02X) group %d as %04X/%02X seq %02X%s", slot, lumaro::code_name(code),
-                   code & 0xFF, s.group, rid, s.b12, seq, id(simulate).state ? " (simulated)" : "");
-          if (id(simulate).state) {
-            snprintf(buf, sizeof buf, "ok sent seq %02X group %d code %02X id %04X b12 %02X  (simulated)",
-                     seq, s.group, code & 0xFF, rid, s.b12);
-            id(sim_answer) = buf;
-          }
-      - delay: 900ms        # a tap takes ~750 ms on air
-      - if:
-          condition:
-            lambda: "return id(simulate).state && !id(sim_answer).empty();"
-          then:
-            - lambda: |-
-                id(handle_line).execute(id(sim_answer));
-                id(sim_answer).clear();
+          id(tx_add).execute(slot, code & 0xFF, 0);
 
   # hold a button for `ms` ms (e.g. continuous dimming with + / -): one counter per hold stage
   - id: hold_code
     mode: queued
-    max_runs: 5
+    max_runs: 20
     parameters:
       code: int
       slot: int
       ms: int
     then:
       - lambda: |-
-          id(hold_wait) = 0;
           if (slot < 1 || slot > lumaro::SLOTS || !lumaro::bridge.slots.s[slot].used || ms < 100 || ms > 10000) {
             ESP_LOGW("lumaro", "hold: lamp %d not learned or ms %d out of 100-10000 - nothing sent", slot, ms);
             return;
           }
-          lumaro::Slot &s = lumaro::bridge.slots.s[slot];
+          id(tx_add).execute(slot, code & 0x3F, ms);
+
+  # a press from a button or an action: rate limit (air-time token bucket), then the queue
+  - id: tx_add
+    mode: queued
+    max_runs: 20
+    parameters:
+      slot: int
+      code: int
+      ms: int
+    then:
+      - lambda: |-
+          lumaro::TxCmd c;
+          c.slot = slot;
+          c.code = code;
+          c.hold = ms > 0;
+          c.ms = ms;
+          if (lumaro::txq.full()) {
+            ESP_LOGW("lumaro", "lamp %d: transmit queue full (%d) - %s not sent", slot, lumaro::TxQueue::CAP,
+                     lumaro::code_name(code));
+            return;
+          }
+          if (!lumaro::tx_bucket.take(millis(), c)) {
+            ESP_LOGW("lumaro", "lamp %d: rate limit (more than ~40 %% air time) - %s not sent", slot,
+                     lumaro::code_name(code));
+            return;
+          }
+          lumaro::txq.push(c);
+
+  # the head of the transmit queue goes to the nRF52840 (or to the simulation)
+  - id: tx_send
+    then:
+      - lambda: |-
+          auto &q = lumaro::txq;
+          auto &lk = lumaro::link;
+          const lumaro::TxCmd *cp = q.ready(millis());
+          if (!cp) return;
+          lumaro::TxCmd c = *cp, done;
+          bool sim = id(simulate).state;
+          if (!sim && lk.proto >= 0 && lk.proto != lumaro::TX_PROTO) {
+            q.pop(done);
+            ESP_LOGE("lumaro", "lamp %d: %s not sent - the nRF52840 firmware speaks UART protocol %d, this one "
+                     "needs %d: flash firmware/nrf52840-transmitter", c.slot, lumaro::code_name(c.code), lk.proto,
+                     lumaro::TX_PROTO);
+            if (c.planner) { id(pending_slot) = 0; id(sync_light).execute(c.slot); }
+            return;
+          }
+          if (c.slot < 1 || c.slot > lumaro::SLOTS || !lumaro::bridge.slots.s[c.slot].used) {
+            q.pop(done);
+            ESP_LOGW("lumaro", "lamp %d has no learned remote any more - nothing sent", c.slot);
+            return;
+          }
+          lumaro::Slot &s = lumaro::bridge.slots.s[c.slot];
           uint16_t rid = lumaro::slot_id(s);
-          int stages = ms <= 300 ? 1 : ms <= 2500 ? 2 : 3;
           uint8_t first = lumaro::next_seq(lumaro::bridge.slots, rid), last = first;
+          int stages = !c.hold ? 1 : c.ms <= 300 ? 1 : c.ms <= 2500 ? 2 : 3;
           for (int i = 1; i < stages; i++) last = lumaro::next_seq(lumaro::bridge.slots, rid);
           nrf24::logic.note_sent(rid, first, last, millis());
-          char buf[72];
-          snprintf(buf, sizeof buf, "seq %02X\nhold %02X %d %d %04X %02X\n", first, code & 0x3F, s.group, ms, rid, s.b12);
-          id(nrf).write_str(buf);
-          ESP_LOGI("lumaro", "lamp %d: hold %s for %d ms, seq %02X-%02X", slot, lumaro::code_name(code), ms, first, last);
-          if (id(simulate).state) {
-            snprintf(buf, sizeof buf, "ok held seq %02X-%02X group %d code %02X id %04X b12 %02X  (simulated)",
-                     first, last, s.group, code & 0x3F, rid, s.b12);
-            id(sim_answer) = buf;
+          char buf[64];
+          int n = lumaro::format_tx(buf, sizeof buf, c, first, rid, s.b12, s.group);
+          id(nrf).write_array((const uint8_t *) buf, n);
+          q.sent(millis(), first, rid);
+          lk.dirty = true;
+          if (c.hold)
+            ESP_LOGI("lumaro", "lamp %d: hold %s for %d ms, seq %02X-%02X%s", c.slot, lumaro::code_name(c.code), c.ms,
+                     first, last, sim ? " (simulated)" : "");
+          else
+            ESP_LOGI("lumaro", "lamp %d: send %s (%02X) group %d as %04X/%02X seq %02X%s", c.slot,
+                     lumaro::code_name(c.code), c.code, s.group, rid, s.b12, first, sim ? " (simulated)" : "");
+          if (sim) {
+            if (c.hold)
+              snprintf(buf, sizeof buf, "ok held seq %02X-%02X group %d code %02X id %04X b12 %02X  (simulated)",
+                       first, last, s.group, c.code & 0x3F, rid, s.b12);
+            else
+              snprintf(buf, sizeof buf, "ok sent seq %02X group %d code %02X id %04X b12 %02X  (simulated)",
+                       first, s.group, c.code & 0xFF, rid, s.b12);
+            lk.sim_answer = buf;
+            lk.sim_due = millis() + q.gap(c);            // as long as the real one takes
+            lk.sim_pending = true;
           }
-          id(hold_wait) = ms + 900;
-      - delay: !lambda "return id(hold_wait);"
-      - if:
-          condition:
-            lambda: "return id(simulate).state && !id(sim_answer).empty();"
-          then:
-            - lambda: |-
-                id(handle_line).execute(id(sim_answer));
-                id(sim_answer).clear();
 
   # one line from the nRF52840 (or from the simulation)
   - id: handle_line
@@ -301,6 +340,48 @@ script:
     then:
       - lambda: |-
           id(last_line_ms) = millis();
+          auto &lk = lumaro::link;
+          lumaro::TxCmd done;
+          switch (lumaro::txq.on_line(line, millis(), done)) {
+            case lumaro::TxQueue::BUSY:
+              ESP_LOGI("lumaro", "nRF52840 busy (air-time budget), retrying later: %s", line.c_str());
+              return;
+            case lumaro::TxQueue::FAILED:
+              ESP_LOGW("lumaro", "lamp %d: %s not sent: %s", done.slot, lumaro::code_name(done.code), line.c_str());
+              if (done.planner) { id(pending_slot) = 0; id(sync_light).execute(done.slot); }
+              return;
+            default:
+              break;
+          }
+          std::string fw;
+          int proto = 0;
+          if (lumaro::parse_ver(line, fw, proto)) {
+            bool was = lk.proto == lumaro::TX_PROTO;
+            lk.proto = proto;
+            char t[80];
+            if (proto == lumaro::TX_PROTO) {
+              snprintf(t, sizeof t, "%s (protocol %d)", fw.c_str(), proto);
+              if (!was) ESP_LOGI("lumaro", "nRF52840 firmware %s, UART protocol %d", fw.c_str(), proto);
+            } else {
+              snprintf(t, sizeof t, "%s (protocol %d, needs %d: flash it)", fw.c_str(), proto, lumaro::TX_PROTO);
+              ESP_LOGE("lumaro", "nRF52840 firmware %s speaks UART protocol %d, this ESP32 firmware needs %d - "
+                       "nothing is sent until it is updated (firmware/nrf52840-transmitter)", fw.c_str(), proto,
+                       lumaro::TX_PROTO);
+            }
+            id(tx_firmware).publish_state(t);
+            return;
+          }
+          if (line.rfind("err unknown command 'ver'", 0) == 0) {            // firmware before protocol 2
+            lk.proto = 1;
+            ESP_LOGE("lumaro", "the nRF52840 firmware is too old (no 'ver', UART protocol 1) - nothing is sent until "
+                     "it is updated (firmware/nrf52840-transmitter)");
+            id(tx_firmware).publish_state("too old (protocol 1): flash firmware/nrf52840-transmitter");
+            return;
+          }
+          if (line.rfind("# LUMARO TX", 0) == 0) {                           // the nRF52840 (re)started
+            lk.proto = -1;
+            id(nrf).write_str("ver\n");
+          }
           lumaro::Frame f;
           int last_seq = 0, s = 0, hold_ms = 0;
           if (lumaro::parse_sent(line, f)) {
@@ -453,6 +534,31 @@ interval:
             line.clear();
           }
 
+  # the transmit queue: timeouts, simulated answers, the next command, flash sync after a burst
+  - interval: 20ms
+    then:
+      - lambda: |-
+          auto &q = lumaro::txq;
+          auto &lk = lumaro::link;
+          uint32_t now = millis();
+          lumaro::TxCmd done;
+          if (q.tick(now, done) == lumaro::TxQueue::TIMEOUT) {
+            ESP_LOGW("lumaro", "no answer from the nRF52840 for lamp %d (%s), giving up", done.slot,
+                     lumaro::code_name(done.code));
+            if (done.planner) { id(pending_slot) = 0; id(sync_light).execute(done.slot); }
+          }
+          if (lk.sim_pending && (int32_t)(now - lk.sim_due) >= 0) {
+            lk.sim_pending = false;
+            if (id(simulate).state) id(handle_line).execute(lk.sim_answer);
+          }
+          id(tx_send).execute();
+          // counters to flash after each burst of sends (at most every 5 s): a power cut loses few
+          if (lk.dirty && q.idle() && id(armed) && now - lk.last_sync > 5000) {
+            lk.dirty = false;
+            lk.last_sync = now;
+            id(save_slots).execute();
+          }
+
   # nRF24: received windows -> presses / learning; anchors -> radio
   - interval: 10ms
     then:
@@ -518,7 +624,8 @@ interval:
   - interval: 100ms
     then:
       - lambda: |-
-          if (!id(armed) || id(send_code).is_running() || id(hold_code).is_running()) return;
+          if (!id(armed) || !lumaro::txq.idle()) return;                      // one press at a time
+          if (lumaro::link.proto >= 0 && lumaro::link.proto != lumaro::TX_PROTO && !id(simulate).state) return;
           uint32_t now = millis();
           if (id(pending_slot)) {
             if (now - id(pending_ms) < 4000) return;
@@ -539,7 +646,11 @@ interval:
                        e.on, e.bri, e.ct, wt.on, wt.bri, wt.ct, code);
               id(pending_slot) = s;
               id(pending_ms) = now;
-              id(send_code).execute(code, s);
+              lumaro::TxCmd c;
+              c.slot = s;
+              c.code = code;
+              c.planner = 1;
+              lumaro::txq.push(c);                     // the planner is not rate limited (it stops by itself)
               return;
             }
           }
@@ -560,12 +671,11 @@ interval:
             id(slots_pref).save(&saved_slots);
           }
 
-  # keep-alive: the nRF52840 answers "ok status ..."
+  # keep-alive: the nRF52840 answers "ok status ..."; "ver" until its protocol is known to match
   - interval: 30s
     then:
-      - uart.write:
-          id: nrf
-          data: "status\n"
+      - lambda: |-
+          id(nrf).write_str(lumaro::link.proto == lumaro::TX_PROTO ? "status\n" : "status\nver\n");
 
 output:
   - platform: template
@@ -576,9 +686,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[1];
           lumaro::GroupState old = w;
           lumaro::want_brightness(lumaro::bridge.params, w, state);
-          if (w.on != old.on || w.bri != old.bri)
+          if (w.on != old.on || w.bri != old.bri) {
             ESP_LOGD("lumaro", "lamp 1: HA wants brightness %.3f -> on %d step %d (estimate: on %d step %d)", state,
                      w.on, w.bri, lumaro::bridge.est.g[1].on, lumaro::bridge.est.g[1].bri);
+          }
   - platform: template
     id: l1_ct
     type: float
@@ -587,9 +698,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[1];
           int old = w.ct;
           lumaro::want_ct(lumaro::bridge.params, w, state);
-          if (w.ct != old)
+          if (w.ct != old) {
             ESP_LOGD("lumaro", "lamp 1: HA wants colour %.3f -> step %d (estimate: step %d)", state, w.ct,
                      lumaro::bridge.est.g[1].ct);
+          }
   - platform: template
     id: l2_bri
     type: float
@@ -598,9 +710,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[2];
           lumaro::GroupState old = w;
           lumaro::want_brightness(lumaro::bridge.params, w, state);
-          if (w.on != old.on || w.bri != old.bri)
+          if (w.on != old.on || w.bri != old.bri) {
             ESP_LOGD("lumaro", "lamp 2: HA wants brightness %.3f -> on %d step %d (estimate: on %d step %d)", state,
                      w.on, w.bri, lumaro::bridge.est.g[2].on, lumaro::bridge.est.g[2].bri);
+          }
   - platform: template
     id: l2_ct
     type: float
@@ -609,9 +722,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[2];
           int old = w.ct;
           lumaro::want_ct(lumaro::bridge.params, w, state);
-          if (w.ct != old)
+          if (w.ct != old) {
             ESP_LOGD("lumaro", "lamp 2: HA wants colour %.3f -> step %d (estimate: step %d)", state, w.ct,
                      lumaro::bridge.est.g[2].ct);
+          }
   - platform: template
     id: l3_bri
     type: float
@@ -620,9 +734,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[3];
           lumaro::GroupState old = w;
           lumaro::want_brightness(lumaro::bridge.params, w, state);
-          if (w.on != old.on || w.bri != old.bri)
+          if (w.on != old.on || w.bri != old.bri) {
             ESP_LOGD("lumaro", "lamp 3: HA wants brightness %.3f -> on %d step %d (estimate: on %d step %d)", state,
                      w.on, w.bri, lumaro::bridge.est.g[3].on, lumaro::bridge.est.g[3].bri);
+          }
   - platform: template
     id: l3_ct
     type: float
@@ -631,9 +746,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[3];
           int old = w.ct;
           lumaro::want_ct(lumaro::bridge.params, w, state);
-          if (w.ct != old)
+          if (w.ct != old) {
             ESP_LOGD("lumaro", "lamp 3: HA wants colour %.3f -> step %d (estimate: step %d)", state, w.ct,
                      lumaro::bridge.est.g[3].ct);
+          }
   - platform: template
     id: l4_bri
     type: float
@@ -642,9 +758,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[4];
           lumaro::GroupState old = w;
           lumaro::want_brightness(lumaro::bridge.params, w, state);
-          if (w.on != old.on || w.bri != old.bri)
+          if (w.on != old.on || w.bri != old.bri) {
             ESP_LOGD("lumaro", "lamp 4: HA wants brightness %.3f -> on %d step %d (estimate: on %d step %d)", state,
                      w.on, w.bri, lumaro::bridge.est.g[4].on, lumaro::bridge.est.g[4].bri);
+          }
   - platform: template
     id: l4_ct
     type: float
@@ -653,9 +770,10 @@ output:
           lumaro::GroupState &w = lumaro::bridge.want[4];
           int old = w.ct;
           lumaro::want_ct(lumaro::bridge.params, w, state);
-          if (w.ct != old)
+          if (w.ct != old) {
             ESP_LOGD("lumaro", "lamp 4: HA wants colour %.3f -> step %d (estimate: step %d)", state, w.ct,
                      lumaro::bridge.est.g[4].ct);
+          }
 
 light:
   - platform: color_temperature
@@ -700,7 +818,8 @@ light:
     restore_mode: ALWAYS_OFF      # the real state comes from the stored estimate at boot
 
 switch:
-  # test mode without the nRF52840: the ESP32 confirms its own commands ("ok sent ...")
+  # test mode without the nRF52840: the ESP32 confirms its own commands ("ok sent ...");
+  # only in Home Assistant with the substitution debug: "true" (otherwise internal and always off)
   - platform: template
     id: simulate
     name: "Simulate transmitter"
@@ -708,6 +827,7 @@ switch:
     icon: mdi:test-tube
     optimistic: true
     restore_mode: ALWAYS_OFF
+    internal: ${ debug != "true" }
 
   # correct on/off without sending (e.g. after a power cut)
   - platform: template
@@ -1060,6 +1180,7 @@ text:
   # test: feed a line as if the nRF52840 had sent it, or a press of an original remote, e.g.
   #   rx id 2EA5 seq E0 group 2 code 1A        (original remote 1: 50 %, group 2)
   #   ok sent seq 7A group 2 code 14 id 2EA5   (our transmission done)
+  # only in Home Assistant with the substitution debug: "true"
   - platform: template
     name: "Simulated line"
     entity_category: config
@@ -1067,6 +1188,7 @@ text:
     mode: text
     max_length: 100
     optimistic: true
+    internal: ${ debug != "true" }
     on_value:
       - lambda: "if (!x.empty()) id(handle_line).execute(x);"
 
@@ -1089,6 +1211,11 @@ text_sensor:
     id: learn_status
     name: "Learn status"
     icon: mdi:school
+  - platform: template
+    id: tx_firmware
+    name: "Transmitter firmware"
+    icon: mdi:chip
+    entity_category: diagnostic
   - platform: template
     name: "Lamp 1 remote"
     icon: mdi:remote

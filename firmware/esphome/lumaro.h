@@ -407,6 +407,15 @@ inline int apply_hold_mask(Bridge &b, uint16_t id, int code, int group, int ms) 
   return mask;
 }
 
+// ---------------------------------------------------------------- counter after a reboot
+// The counters are saved at most every 10 s and synced to flash after every burst of sends; after
+// a power cut up to `offset` counters may have been lost, so every learned slot continues `offset`
+// above its saved value (inside the 128 window that seq_newer() and the lamp would accept).
+inline void apply_boot_offset(Slots &sl, int offset) {
+  for (int i = 1; i <= SLOTS; i++)
+    if (sl.s[i].used) sl.s[i].seq = (uint8_t)((sl.s[i].seq + offset) & 0xFF);
+}
+
 inline int lowest_slot(int mask) {
   for (int s = 1; s <= SLOTS; s++)
     if (mask & (1 << s)) return s;
@@ -417,5 +426,190 @@ inline int lowest_slot(int mask) {
 inline int apply_press(Bridge &b, uint16_t id, int code, int group) {
   return lowest_slot(apply_press_mask(b, id, code, group));
 }
+
+
+// ---------------------------------------------------------------- link to the nRF52840 (UART)
+// Protocol 2 (firmware/nrf52840-transmitter, "ver"): one line per press with the counter and a
+// checksum, e.g. "send 14 2 5F29 F4 7B*3C" / "hold 11 2 1500 5F29 F4 7B*12"; answers "ok sent seq
+// 7B ...", "ok held seq 7B-7C ...", "err busy seq 7B retry 12000 ms ...", "err ... seq 7B ...".
+constexpr int TX_PROTO = 2;
+
+// XOR of all characters (the nRF52840's txlimit::checksum)
+inline uint8_t line_checksum(const char *s, size_t n) {
+  uint8_t x = 0;
+  for (size_t i = 0; i < n; i++) x ^= (uint8_t) s[i];
+  return x;
+}
+
+// One transmit command (a tap, or a hold of ms) for lamp slot `slot`.
+struct TxCmd {
+  uint8_t slot = 0;
+  uint8_t hold = 0;          // 0 = tap
+  uint8_t planner = 0;       // sent by the planner (its answer only updates the estimate)
+  int code = 0;
+  int ms = 0;                // hold time
+};
+
+// "send CC G IIII BB SS*XX\n" / "hold CC G MS IIII BB SS*XX\n"; returns the length
+inline int format_tx(char *buf, size_t n, const TxCmd &c, uint8_t seq, uint16_t rid, uint8_t b12, int group) {
+  int k = c.hold ? snprintf(buf, n, "hold %02X %d %d %04X %02X %02X", c.code & 0x3F, group, c.ms, rid, b12, seq)
+                 : snprintf(buf, n, "send %02X %d %04X %02X %02X", c.code & 0xFF, group, rid, b12, seq);
+  if (k < 0 || (size_t) k + 5 > n) return 0;
+  k += snprintf(buf + k, n - k, "*%02X\n", line_checksum(buf, k));
+  return k;
+}
+
+// "ok ver fw 2.0.0 proto 2 ..." -> fw, proto
+inline bool parse_ver(const std::string &l, std::string &fw, int &proto) {
+  char v[24] = {0};
+  if (sscanf(l.c_str(), "ok ver fw %23s proto %d", v, &proto) != 2) return false;
+  fw = v;
+  return true;
+}
+
+// " seq XX" in an "err ..." line (the nRF52840 adds it for the ESP32's commands); -1 if none
+inline int parse_err_seq(const std::string &l) {
+  if (l.rfind("err", 0) != 0) return -1;
+  const char *p = strstr(l.c_str(), " seq ");
+  unsigned v;
+  char c;
+  int k = p ? sscanf(p, " seq %2x%c", &v, &c) : 0;
+  if (k < 1 || (k == 2 && c != ' ' && c != ':')) return -1;
+  return (int) v;
+}
+
+// "err busy [seq XX] retry N ms" -> N (ms); false if not a busy line
+inline bool parse_busy(const std::string &l, uint32_t &retry_ms) {
+  if (l.rfind("err busy", 0) != 0) return false;
+  const char *p = strstr(l.c_str(), " retry ");
+  unsigned long v = 0;
+  retry_ms = (p && sscanf(p, " retry %lu ms", &v) == 1) ? (uint32_t) v : 5000;
+  return true;
+}
+
+// Air-time token bucket in front of the Home Assistant actions and buttons (not the planner):
+// costs = expected air time (tap 0.75 s, hold ms + 0.6 s). Full: 30 s; refills 24 s per minute.
+// Normal use (pressing buttons, even one every 2 s without end, an automation sending a few
+// presses or holds) never empties it; an automation stuck in a loop is cut down to ~40 % air time
+// instead of queueing endlessly. Refused presses are logged, never queued.
+struct AirBucket {
+  static constexpr int32_t CAP_MS = 30000;
+  static constexpr int32_t REFILL_PER_S = 400;    // ms of air time per second
+  int32_t level = CAP_MS;
+  uint32_t last = 0;
+  bool started = false;
+  static int32_t cost(const TxCmd &c) { return c.hold ? c.ms + 600 : 750; }
+  void refill(uint32_t now) {
+    if (!started) { started = true; last = now; return; }
+    uint32_t dt = now - last;
+    if (dt < 4) return;
+    int64_t add = (int64_t) dt * REFILL_PER_S / 1000;
+    last += (uint32_t)(add * 1000 / REFILL_PER_S);
+    level = (int32_t) (level + add > CAP_MS ? CAP_MS : level + add);
+  }
+  bool take(uint32_t now, const TxCmd &c) {
+    refill(now);
+    if (level < cost(c)) return false;
+    level -= cost(c);
+    return true;
+  }
+};
+
+// The single transmit queue: every command (buttons, actions, planner) goes through it, one at a
+// time. The next one is sent only after the answer to the previous one ("ok"/"err") or its timeout,
+// and not before the previous one's air time + gap (tap 900 ms, hold ms + 900 ms after it was sent,
+// as before). "err busy" keeps the command and retries it after the time the nRF52840 asks for.
+struct TxQueue {
+  static constexpr int CAP = 16;
+  static constexpr uint32_t GAP_MS = 900, TIMEOUT_MS = 4000, RETRY_MIN_MS = 500, RETRY_MAX_MS = 60000;
+  TxCmd q[CAP];
+  int head = 0, n = 0;
+  bool inflight = false;
+  uint8_t seq = 0;           // counter of the command in flight
+  uint16_t rid = 0;
+  uint32_t sent_ms = 0, not_before = 0;
+  int busy_count = 0;        // retries of the head after "err busy"
+
+  enum Result { NONE, DONE, FAILED, BUSY, TIMEOUT };
+
+  bool idle() const { return n == 0; }
+  bool full() const { return n == CAP; }
+  const TxCmd &front() const { return q[head]; }
+  bool push(const TxCmd &c) {
+    if (full()) return false;
+    q[(head + n) % CAP] = c;
+    n++;
+    return true;
+  }
+  // the command to send now (or nullptr): queue not empty, nothing in flight, gap over
+  const TxCmd *ready(uint32_t now) const {
+    if (!n || inflight || (int32_t)(now - not_before) < 0) return nullptr;
+    return &q[head];
+  }
+  uint32_t gap(const TxCmd &c) const { return c.hold ? (uint32_t) c.ms + GAP_MS : GAP_MS; }
+  void sent(uint32_t now, uint8_t s, uint16_t r) {
+    inflight = true;
+    seq = s;
+    rid = r;
+    sent_ms = now;
+  }
+  void pop(TxCmd &done) {
+    done = q[head];
+    head = (head + 1) % CAP;
+    n--;
+    inflight = false;
+    busy_count = 0;
+  }
+  // an answer line from the nRF52840; done = the finished command (DONE / FAILED)
+  Result on_line(const std::string &l, uint32_t now, TxCmd &done) {
+    if (!inflight) return NONE;
+    Frame f;
+    int last = 0;
+    bool ok = parse_sent(l, f) || parse_held(l, f, last);
+    if (ok) {
+      int id = parse_id(f.id);
+      if ((f.seq & 0xFF) != seq || (id >= 0 && id != rid)) return NONE;   // not ours (e.g. a USB console send)
+      not_before = sent_ms + gap(q[head]);
+      pop(done);
+      return DONE;
+    }
+    int es = parse_err_seq(l);
+    if (es < 0 || es != seq) return NONE;                                 // errors without our counter: logged only
+    uint32_t retry;
+    if (parse_busy(l, retry)) {
+      inflight = false;
+      busy_count++;
+      if (retry < RETRY_MIN_MS) retry = RETRY_MIN_MS;
+      if (retry > RETRY_MAX_MS) retry = RETRY_MAX_MS;
+      not_before = now + retry;
+      return BUSY;
+    }
+    not_before = now;
+    pop(done);
+    return FAILED;
+  }
+  // no answer in time: the command is given up (it may or may not have been sent)
+  Result tick(uint32_t now, TxCmd &done) {
+    if (!inflight) return NONE;
+    uint32_t limit = gap(q[head]) - GAP_MS + TIMEOUT_MS;   // tap 4 s, hold ms + 4 s
+    if (now - sent_ms < limit) return NONE;
+    not_before = now;
+    pop(done);
+    return TIMEOUT;
+  }
+};
+
+// the ESP32's link state (one instance each; ESPHome globals cannot hold these, see Bridge)
+struct Link {
+  int proto = -1;            // UART protocol of the nRF52840 ("ver"), -1 = not known yet
+  bool dirty = false;        // counters changed since the last flash sync
+  uint32_t last_sync = 0;
+  bool sim_pending = false;  // "Simulate transmitter": answer due at sim_due
+  uint32_t sim_due = 0;
+  std::string sim_answer;
+};
+inline TxQueue txq;
+inline AirBucket tx_bucket;
+inline Link link;
 
 }  // namespace lumaro
